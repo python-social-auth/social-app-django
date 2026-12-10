@@ -12,6 +12,7 @@ from django.core.exceptions import BadRequest
 from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import render, resolve_url
 from django.urls import Resolver404, get_script_prefix, resolve, reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.clickjacking import xframe_options_deny
 from django.views.decorators.csrf import csrf_exempt, csrf_protect
@@ -30,6 +31,7 @@ from .constants import IDP_LAUNCH_FIELD, LaunchBridge, RedirectParamName
 from .utils import (
     apply_framing_protection,
     check_fetch_metadata,
+    get_allowed_redirect_hosts,
     get_app_launch_forwarded_params,
     get_backend_issuer,
     is_launch_bridge_enabled,
@@ -50,9 +52,29 @@ DEFAULT_SESSION_TIMEOUT = None
 
 
 def _redirect_authenticated_idp_launch(request, backend, target):
-    if target and _leads_to_launch_bridge(request, backend, target):
+    if target and (
+        not url_has_allowed_host_and_scheme(
+            target,
+            allowed_hosts=get_allowed_redirect_hosts(request, backend=request.backend),
+            require_https=request.is_secure(),
+        )
+        or _leads_to_launch_bridge(request, backend, target)
+    ):
         target = None
-    return HttpResponseRedirect(target or resolve_url(settings.LOGIN_REDIRECT_URL))
+    if target:
+        social_logger.info("idp_launch: Redirecting authenticated user to validated target")
+        return HttpResponseRedirect(target)
+
+    # resolve_url supports named URL patterns in LOGIN_REDIRECT_URL; request targets
+    # have already been validated and must not be interpreted as URL pattern names.
+    fallback = resolve_url(settings.LOGIN_REDIRECT_URL)
+    if _leads_to_launch_bridge(request, backend, fallback):
+        social_logger.warning("idp_launch: LOGIN_REDIRECT_URL reaches a launch bridge; using site root")
+        fallback = "/"
+        if _leads_to_launch_bridge(request, backend, fallback):
+            raise BadRequest
+    social_logger.info("idp_launch: Redirecting authenticated user to login redirect")
+    return HttpResponseRedirect(fallback)
 
 
 @never_cache
