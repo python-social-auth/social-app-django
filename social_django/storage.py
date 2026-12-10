@@ -24,7 +24,7 @@ from django.db.models.signals import post_save, pre_save
 from django.db.utils import IntegrityError
 from django.utils import timezone
 from social_core.backends.utils import load_backends
-from social_core.exceptions import AuthAssociationError, AuthConfigurationError, AuthCredentialError
+from social_core.exceptions import AuthAssociationError, AuthConfigurationError, AuthCredentialError, AuthSessionError
 from social_core.identifiers import identifier_matches
 from social_core.storage import (
     AssociationMixin,
@@ -79,6 +79,10 @@ def preserve_user_primary_key(user):
     finally:
         _ORIGINAL_USER_PK.reset(token)
 
+
+# Set only while completing a pending request begun before the current local
+# user signed in. Existing associations may still complete as no-op logins.
+REJECT_ADOPTED_ASSOCIATION: ContextVar[bool] = ContextVar("reject_adopted_association", default=False)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -330,6 +334,8 @@ class DjangoUserMixin(UserMixin):
 
     @classmethod
     def create_user(cls, *args, **kwargs):
+        if REJECT_ADOPTED_ASSOCIATION.get():
+            raise AuthSessionError(None, code="user_mismatch", stage="pipeline")
         username_field = cls.username_field()
         model = cls.user_model()
         manager = cast("_DjangoUserManager", model._default_manager)
@@ -564,6 +570,8 @@ class DjangoUserMixin(UserMixin):
 
     @classmethod
     def create_social_auth(cls, user, uid, provider, id_key=""):
+        if REJECT_ADOPTED_ASSOCIATION.get():
+            raise AuthSessionError(None, code="user_mismatch", stage="pipeline")
         if not isinstance(uid, str):
             uid = str(uid)
         # If the create fails below due to an IntegrityError, ensure that the transaction

@@ -701,6 +701,112 @@ class TestOAuth2NonceClaim(TestCase):
         self.assertFalse(Nonce.objects.exists())
 
 
+@override_settings(
+    DEBUG=False,
+    SOCIAL_AUTH_FACEBOOK_KEY="1",
+    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
+)
+class TestFlowBegunBeforeLogin(TestCase):
+    def complete(self, client: Client, state: str, uid: str) -> HttpResponse:
+        url = reverse("social:complete", kwargs={"backend": "facebook"})
+        with mock.patch("social_core.backends.base.BaseAuth.request") as provider_request:
+            provider_request.return_value.json.side_effect = [{"access_token": "token"}, {"id": uid}]
+            return client.get(url, {"code": "code", "state": state})
+
+    def test_flow_begun_before_login_is_not_completed_as_link(self):
+        victim = get_user_model()._default_manager.create_user(username="victim")
+        browser = Client(enforce_csrf_checks=True)
+        state = begin_facebook_login(browser)
+        self.assertIn(f"facebook_oauth2_state_{state}", browser.session[views.ANONYMOUS_FLOW_SESSION_NAME]["facebook"])
+        # login() keeps the data of the anonymous session.
+        browser.force_login(victim)
+        self.assertIn(f"facebook_oauth2_state_{state}", browser.session)
+
+        response = self.complete(browser, state, "attacker-facebook-id")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.context["error_code"], "user_mismatch")
+        self.assertNotIn(f"facebook_oauth2_state_{state}", browser.session)
+        self.assertNotIn(views.ANONYMOUS_FLOW_SESSION_NAME, browser.session)
+        self.assertEqual(int(browser.session["_auth_user_id"]), victim.pk)
+        self.assertFalse(UserSocialAuth.objects.exists())
+        self.assertEqual(get_user_model()._default_manager.count(), 1)
+
+    def test_flow_begun_before_login_is_discarded_by_later_begin(self):
+        user = get_user_model()._default_manager.create_user(username="existing")
+        browser = Client(enforce_csrf_checks=True)
+        anonymous_state = begin_facebook_login(browser)
+        browser.force_login(user)
+        state = begin_facebook_login(browser)
+        self.assertNotIn(f"facebook_oauth2_state_{anonymous_state}", browser.session)
+        self.assertNotIn(views.ANONYMOUS_FLOW_SESSION_NAME, browser.session)
+
+        response = self.complete(browser, anonymous_state, "attacker-facebook-id")
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(UserSocialAuth.objects.exists())
+
+        response = self.complete(browser, state, "own-facebook-id")
+        self.assertRedirects(response, "/accounts/profile/", fetch_redirect_response=False)
+        self.assertEqual(UserSocialAuth.objects.get().uid, "own-facebook-id")
+        self.assertEqual(UserSocialAuth.objects.get().user_id, user.pk)
+
+    def test_flow_left_pending_by_social_login_is_not_completed_as_link(self):
+        browser = Client(enforce_csrf_checks=True)
+        abandoned_state = begin_facebook_login(browser)
+        state = begin_facebook_login(browser)
+
+        response = self.complete(browser, state, "own-facebook-id")
+        self.assertRedirects(response, "/accounts/profile/", fetch_redirect_response=False)
+        self.assertIn("_auth_user_id", browser.session)
+        self.assertIn(f"facebook_oauth2_state_{abandoned_state}", browser.session)
+
+        response = self.complete(browser, abandoned_state, "attacker-facebook-id")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(UserSocialAuth.objects.get().uid, "own-facebook-id")
+
+    def test_existing_link_can_complete_after_anonymous_begin(self):
+        user = get_user_model()._default_manager.create_user(username="existing")
+        UserSocialAuth.objects.create(user=user, provider="facebook", uid="own-facebook-id", id_key="id")
+        browser = Client(enforce_csrf_checks=True)
+        state = begin_facebook_login(browser)
+        browser.force_login(user)
+
+        response = self.complete(browser, state, "own-facebook-id")
+
+        self.assertRedirects(response, "/accounts/profile/", fetch_redirect_response=False)
+        self.assertEqual(UserSocialAuth.objects.count(), 1)
+        self.assertEqual(int(browser.session["_auth_user_id"]), user.pk)
+
+    @override_settings(
+        AUTHENTICATION_BACKENDS=(
+            "social_core.backends.github.GithubAppAuth",
+            "django.contrib.auth.backends.ModelBackend",
+        ),
+        SOCIAL_AUTH_GITHUB_APP_KEY="client",
+        SOCIAL_AUTH_GITHUB_APP_SECRET="secret",  # ruff: ignore[hardcoded-password-func-arg]
+    )
+    def test_github_app_restart_from_complete_records_anonymous_request(self):
+        user = get_user_model()._default_manager.create_user(username="victim")
+        browser = Client(enforce_csrf_checks=True)
+        url = reverse("social:complete", kwargs={"backend": "github-app"})
+        response = browser.get(url, {"code": "install", "installation_id": "1", "setup_action": "install"})
+        self.assertEqual(response.status_code, 302)
+        state = parse_qs(urlsplit(response.url).query)["state"][0]
+        self.assertIn(
+            f"github-app_oauth2_state_{state}", browser.session[views.ANONYMOUS_FLOW_SESSION_NAME]["github-app"]
+        )
+
+        browser.force_login(user)
+        with mock.patch("social_core.backends.base.BaseAuth.request") as provider_request:
+            provider_request.return_value.json.side_effect = [
+                {"access_token": "token"},
+                {"id": 1234, "login": "attacker", "email": "attacker@example.org"},
+            ]
+            response = browser.get(url, {"code": "oauth", "state": state})
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(UserSocialAuth.objects.exists())
+
+
 @override_settings(SOCIAL_AUTH_FACEBOOK_KEY="1", SOCIAL_AUTH_FACEBOOK_SECRET="2")  # ruff: ignore[hardcoded-password-func-arg]
 class TestViews(TestCase):
     def test_begin_view(self):
@@ -1331,6 +1437,21 @@ class TestLaunchViews(TestCase):
                 do_auth.assert_not_called()
                 self.assertEqual(response["Location"], "/")
 
+    def test_authenticated_idp_launch_post_discards_older_anonymous_flow(self):
+        state = begin_facebook_login(self.client)
+        state_name = f"facebook_oauth2_state_{state}"
+        self.assertIn(state_name, self.client.session)
+        user = get_user_model()._default_manager.create_user(username="idp_launch_pending_user")
+        self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+
+        with mock.patch("social_django.views.do_auth") as do_auth:
+            response = self.client.post(reverse("social:begin", args=["mock-oidc"]), {"idp_launch": "1"})
+
+        self.assertEqual(response.status_code, 302)
+        do_auth.assert_not_called()
+        self.assertNotIn(state_name, self.client.session)
+        self.assertNotIn(views.ANONYMOUS_FLOW_SESSION_NAME, self.client.session)
+
     @override_settings(ROOT_URLCONF=RootLaunchURLConf, LOGIN_REDIRECT_URL="/app-launch/mock-oidc/")
     def test_authenticated_idp_launch_rejects_bridge_at_site_root(self):
         user = get_user_model()._default_manager.create_user(username="root_launch_fallback_user")
@@ -1770,6 +1891,37 @@ class TestDiscourseCallback(TestCase):
         self.assertEqual(UserSocialAuth.objects.get().uid, "42")
         self.assertFalse(Nonce.objects.exists())
         return callback
+
+    def test_flow_begun_before_login_cannot_link_account(self) -> None:
+        response = self.client.post(reverse("social:begin", kwargs={"backend": "discourse"}))
+        query = parse_qs(urlsplit(response.url).query)
+        nonce = parse_qs(urlsafe_b64decode(query["sso"][0]).decode())["nonce"][0]
+        callback = self.signed_callback(nonce=nonce, external_id="42", username="attacker")
+        victim = get_user_model().objects.create_user(username="victim")
+        # login() keeps the data of the anonymous session.
+        self.client.force_login(victim)
+        self.assertEqual(self.client.session["discourse_nonce"], nonce)
+
+        response = self.client.get(callback)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.context["error_code"], "user_mismatch")
+        self.assertNotIn("discourse_nonce", self.client.session)
+        self.assertFalse(UserSocialAuth.objects.exists())
+
+    def test_flow_begun_after_login_replaces_one_begun_before(self) -> None:
+        begin_url = reverse("social:begin", kwargs={"backend": "discourse"})
+        self.client.post(begin_url)
+        user = get_user_model().objects.create_user(username="existing")
+        self.client.force_login(user)
+        response = self.client.post(begin_url)
+        query = parse_qs(urlsplit(response.url).query)
+        nonce = parse_qs(urlsafe_b64decode(query["sso"][0]).decode())["nonce"][0]
+
+        response = self.client.get(self.signed_callback(nonce=nonce, external_id="42", username="member42"))
+
+        self.assertRedirects(response, "/done/", fetch_redirect_response=False)
+        self.assertEqual(UserSocialAuth.objects.get().user_id, user.pk)
 
     def test_reused_callback_returns_authentication_error(self) -> None:
         callback = self.complete_login()

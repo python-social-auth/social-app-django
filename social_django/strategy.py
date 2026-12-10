@@ -78,6 +78,9 @@ class DjangoStrategy(BaseStrategy[HttpResponse]):
 
     def __init__(self, storage, request: HttpRequest | None = None, tpl=None):
         self.request = request
+        # Names of the session values saved through this strategy, for views
+        # that need to know what a request left in the session.
+        self.session_names_saved: set[str] = set()
         if request:
             self.session = request.session
         super().__init__(storage, tpl)
@@ -277,14 +280,18 @@ class DjangoStrategy(BaseStrategy[HttpResponse]):
         return self.session.get(name, default)
 
     def session_set(self, name, value):
+        self.session_names_saved.add(name)
         self.session[name] = value
         if hasattr(self.session, "modified"):
             self.session.modified = True
 
     def session_pop(self, name):
+        self.session_names_saved.discard(name)
         return self.session.pop(name, None)
 
     def session_setdefault(self, name, value):
+        if name not in self.session:
+            self.session_names_saved.add(name)
         return self.session.setdefault(name, value)
 
     def build_absolute_uri(self, path=None):

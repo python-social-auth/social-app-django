@@ -51,10 +51,18 @@ class TestStrategy(TestCase):
                 self.assertEqual(self.strategy.get_setting("LOGIN_ERROR_URL"), value)
 
     def test_session_methods(self):
+        self.strategy.session["existing"] = "untouched"
+        self.assertEqual(self.strategy.session_setdefault("existing", "replacement"), "untouched")
+        self.assertEqual(self.strategy.session_names_saved, set())
         self.strategy.session_set("k", "v")
+        self.assertEqual(self.strategy.session_names_saved, {"k"})
         self.assertEqual(self.strategy.session_get("k"), "v")
         self.assertEqual(self.strategy.session_setdefault("k", "x"), "v")
+        self.assertEqual(self.strategy.session_names_saved, {"k"})
         self.assertEqual(self.strategy.session_pop("k"), "v")
+        self.assertEqual(self.strategy.session_names_saved, set())
+        self.assertEqual(self.strategy.session_setdefault("k", "new"), "new")
+        self.assertEqual(self.strategy.session_names_saved, {"k"})
 
     def test_partial_expiry_is_independent_of_email_lifetime(self):
         partial = Partial.objects.create(
