@@ -28,6 +28,7 @@ from social_core.utils import (
 )
 
 from .constants import IDP_LAUNCH_FIELD, LaunchBridge, RedirectParamName
+from .storage import REJECT_ADOPTED_ASSOCIATION
 from .utils import (
     apply_framing_protection,
     check_fetch_metadata,
@@ -49,6 +50,48 @@ NAMESPACE = getattr(settings, setting_name("URL_NAMESPACE"), None) or "social"
 # Calling `session.set_expiry(None)` results in a session lifetime equal to
 # platform default session lifetime.
 DEFAULT_SESSION_TIMEOUT = None
+
+# Session value mapping backends to values saved for anonymously begun requests.
+ANONYMOUS_FLOW_SESSION_NAME = "social_auth_anonymous_flow"
+
+
+def _discard_session_flows_begun_anonymously(request):
+    """
+    Forget the session's pending authentication requests begun before the user signed in.
+
+    ``login()`` keeps the data of an anonymous session, so the session may
+    still hold the state, nonce or PKCE verifier of a request begun while no
+    user was signed in, possibly by somebody else using the same browser.
+    Backends bind a provider callback to the session that began the request,
+    not to a local user, so completing it now would link whichever provider
+    identity answered it to the signed-in user.
+    """
+    if not request.user.is_authenticated:
+        return
+    strategy = request.social_strategy
+    pending = strategy.session_pop(ANONYMOUS_FLOW_SESSION_NAME) or {}
+    for names in pending.values():
+        for name in names:
+            strategy.session_pop(name)
+
+
+def _remember_session_flow_begun_anonymously(request):
+    """Record the session values saved by a request begun while no user was signed in."""
+    if request.user.is_authenticated:
+        return
+    strategy = request.social_strategy
+    pending = strategy.session_get(ANONYMOUS_FLOW_SESSION_NAME) or {}
+    names = strategy.session_names_saved.union(pending.get(request.backend.name, ()))
+    # Completed and expired requests have already removed their values.
+    names = sorted(name for name in names if strategy.session_get(name) is not None)
+    if names:
+        pending[request.backend.name] = names
+    else:
+        pending.pop(request.backend.name, None)
+    if pending:
+        strategy.session_set(ANONYMOUS_FLOW_SESSION_NAME, pending)
+    else:
+        strategy.session_pop(ANONYMOUS_FLOW_SESSION_NAME)
 
 
 def _redirect_authenticated_idp_launch(request, backend, target):
@@ -82,6 +125,9 @@ def _redirect_authenticated_idp_launch(request, backend, target):
 @require_POST
 @psa(f"{NAMESPACE}:complete")
 def auth(request, backend):
+    # Do not let a signed-in request complete a flow begun anonymously in this
+    # session, including a marked IdP launch POST that bypasses authentication.
+    _discard_session_flows_begun_anonymously(request)
     if (
         IDP_LAUNCH_FIELD in request.POST
         and is_launch_bridge_enabled(LaunchBridge.IDP)
@@ -95,7 +141,10 @@ def auth(request, backend):
             backend=request.backend,
         )
         return _redirect_authenticated_idp_launch(request, backend, target)
-    return do_auth(request.backend, redirect_name=REDIRECT_FIELD_NAME, user=request.user)
+    try:
+        return do_auth(request.backend, redirect_name=REDIRECT_FIELD_NAME, user=request.user)
+    finally:
+        _remember_session_flow_begun_anonymously(request)
 
 
 @never_cache
@@ -398,7 +447,18 @@ def _complete(request, backend, *args, **kwargs):
         redirect_name=REDIRECT_FIELD_NAME,
         request=request,
     )
-    return do_complete(request.backend, _do_login, *args, **kwargs)
+    pending = request.social_strategy.session_get(ANONYMOUS_FLOW_SESSION_NAME) or {}
+    adopted = request.user.is_authenticated and bool(pending.get(request.backend.name))
+    token = REJECT_ADOPTED_ASSOCIATION.set(adopted)
+    try:
+        return do_complete(request.backend, _do_login, *args, **kwargs)
+    finally:
+        REJECT_ADOPTED_ASSOCIATION.reset(token)
+        if adopted:
+            _discard_session_flows_begun_anonymously(request)
+        else:
+            # GitHub App can start a new OAuth request from social:complete.
+            _remember_session_flow_begun_anonymously(request)
 
 
 # Legacy backends have no provider callback. A request carrying their identity
