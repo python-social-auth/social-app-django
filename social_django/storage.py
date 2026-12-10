@@ -8,6 +8,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from datetime import UTC, timedelta
 from time import time as _time
 from typing import TYPE_CHECKING, cast
@@ -39,14 +40,41 @@ SQLITE_UNIQUE_ERROR_CODE = getattr(sqlite3, "SQLITE_CONSTRAINT_UNIQUE", 2067)
 SQLITE_PRIMARY_KEY_ERROR_CODE = getattr(sqlite3, "SQLITE_CONSTRAINT_PRIMARYKEY", 1555)
 MYSQL_DUPLICATE_KEY_ERROR_CODE = 1062
 _ORIGINAL_USER_PK: ContextVar[tuple[int, object] | None] = ContextVar("social_django_original_user_pk", default=None)
+_ORIGINAL_USER_FIELDS: ContextVar[tuple[int, dict[str, object]] | None] = ContextVar(
+    "social_django_original_user_fields", default=None
+)
+_UNSNAPSHOTTABLE = object()
+
+
+def _snapshot_user_value(value: object) -> object:
+    # PostgreSQL returns BinaryField values as memoryview, which deepcopy
+    # cannot pickle. A bytes snapshot also detects changes to a writable view.
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    try:
+        return deepcopy(value)
+    except (AttributeError, TypeError, ValueError):
+        # A normal field update needs no snapshot. Property transfer must
+        # fail closed if an arbitrary custom field cannot be compared safely.
+        return _UNSNAPSHOTTABLE
 
 
 @contextmanager
 def preserve_user_primary_key(user):
-    """Keep the persisted key while core applies provider profile fields."""
+    """Keep persisted field values while core applies provider profile fields."""
     token = _ORIGINAL_USER_PK.set((id(user), user.pk))
     try:
-        yield
+        fields = {
+            # Resolve deferred fields before the provider assignment. A setter
+            # may read one without changing it, which is not a field mutation.
+            field.attname: _snapshot_user_value(getattr(user, field.attname))
+            for field in user._meta.concrete_fields
+        }
+        fields_token = _ORIGINAL_USER_FIELDS.set((id(user), fields))
+        try:
+            yield
+        finally:
+            _ORIGINAL_USER_FIELDS.reset(fields_token)
     finally:
         _ORIGINAL_USER_PK.reset(token)
 
@@ -189,18 +217,30 @@ class DjangoUserMixin(UserMixin):
 
     @classmethod
     def _changed_property_fields(cls, user, fields: set[str]) -> None:
-        # A property or virtual field may update arbitrary columns. Apply
-        # it to a current locked row so saving cannot restore unrelated
-        # account changes made after this user instance was loaded.
-        model = user._meta.model
-        manager = model._base_manager
-        using = router.db_for_write(model, instance=user)
-        with transaction.atomic(using=using):
-            fresh = manager.using(using).select_for_update().get(pk=user.pk)
-            original_pk = fresh.pk
-            for name in fields:
+        # Core has already called the mapped setter. Replaying it could repeat
+        # non-idempotent side effects, so copy its concrete field mutations.
+        original = _ORIGINAL_USER_FIELDS.get()
+        if original is None or original[0] != id(user):
+            raise AuthConfigurationError(
+                None,
+                "A mapped user property requires the Django user-details pipeline",
+                code="invalid_setting",
+                parameter="USER_FIELD_MAPPING",
+                stage="pipeline",
+            )
+        if any(value is _UNSNAPSHOTTABLE for value in original[1].values()):
+            raise AuthConfigurationError(
+                None,
+                "A mapped user property requires comparable model fields",
+                code="invalid_setting",
+                parameter="USER_FIELD_MAPPING",
+                stage="pipeline",
+            )
+        concrete_names = {name for field in user._meta.concrete_fields for name in (field.name, field.attname)}
+        for name in fields:
+            if name not in concrete_names:
                 try:
-                    value = getattr(user, name)
+                    getattr(user, name)
                 except AttributeError as exc:
                     raise AuthConfigurationError(
                         None,
@@ -209,16 +249,20 @@ class DjangoUserMixin(UserMixin):
                         parameter="USER_FIELD_MAPPING",
                         stage="pipeline",
                     ) from exc
-                setattr(fresh, name, value)
-                if fresh.pk != original_pk:
-                    raise AuthConfigurationError(
-                        None,
-                        "The primary key of a user cannot be updated",
-                        code="invalid_setting",
-                        parameter="PROTECTED_USER_FIELDS",
-                        stage="pipeline",
-                    )
-            cls.changed(fresh)
+        changed = {
+            field.attname
+            for field in user._meta.concrete_fields
+            if field.attname in user.__dict__ and user.__dict__[field.attname] != original[1][field.attname]
+        }
+        model = user._meta.model
+        manager = model._base_manager
+        using = router.db_for_write(model, instance=user)
+        with transaction.atomic(using=using):
+            fresh = manager.using(using).select_for_update().get(pk=user.pk)
+            for name in changed:
+                setattr(fresh, name, getattr(user, name))
+            if changed:
+                cls.changed(fresh)
         user.refresh_from_db(using=using)
 
     def set_extra_data(self, extra_data=None):

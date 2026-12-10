@@ -13,7 +13,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   property-backed user field. Plain attributes, including removed inherited
   name fields, no longer trigger a full-row save. A write-only mapped property
   now fails with a configuration error because its value cannot be transferred
-  safely to a fresh user row.
+  safely to a fresh user row. Mapped properties through the Django user-details
+  pipeline apply their setter once and copy its changed model fields to the
+  current row. Direct calls that bypass that pipeline cannot safely identify
+  those changes and raise a configuration error. A custom field value that
+  cannot be copied likewise prevents safe property transfer, while binary
+  field values remain supported.
 - Refuse to update a primary key of the user model from provider data. With a
   natural primary key, such as `username`, that is not listed in
   `SOCIAL_AUTH_PROTECTED_USER_FIELDS`, a provider account whose profile name
