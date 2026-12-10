@@ -80,12 +80,45 @@ def _is_safe_self_snapshot(value: object) -> bool:
     return type(value) in _IMMUTABLE_SELF_SNAPSHOT_TYPES or isinstance(value, (TextChoices, IntegerChoices))
 
 
-def _snapshot_builtin_container(value: list | tuple | dict | set | frozenset, active: set[int]) -> object:
+def _snapshotted_values_equal(before: object, current: object, compared: set[tuple[int, int]] | None = None) -> bool:
+    if before is current:
+        return True
+    if type(before) in (list, tuple, dict) and type(before) is type(current):
+        before_container = cast("list | tuple | dict", before)
+        current_container = cast("list | tuple | dict", current)
+        if compared is None:
+            compared = set()
+        pair = (id(before), id(current))
+        if pair in compared:
+            return True
+        if len(before_container) != len(current_container):
+            return False
+        compared.add(pair)
+        if type(before_container) is dict:
+            before_dict = cast("dict", before_container)
+            current_dict = cast("dict", current_container)
+            return before_dict.keys() == current_dict.keys() and all(
+                _snapshotted_values_equal(before_value, current_dict[before_key], compared)
+                for before_key, before_value in before_dict.items()
+            )
+        return all(
+            _snapshotted_values_equal(before_item, current_item, compared)
+            for before_item, current_item in zip(before_container, current_container, strict=True)
+        )
+    return bool(before == current)
+
+
+def _snapshot_builtin_container(
+    value: list | tuple | dict | set | frozenset, active: set[int], completed: dict[int, object]
+) -> object:
     # Deepcopy can make a new container while sharing a self-copying member.
-    # Validate each member before comparing the reconstructed container.
+    # Validate each member before reconstructing the container.
     snapshot: object
     if type(value) is dict:
-        items = [(_snapshot_user_value(key, active), _snapshot_user_value(item, active)) for key, item in value.items()]
+        items = [
+            (_snapshot_user_value(key, active, completed), _snapshot_user_value(item, active, completed))
+            for key, item in value.items()
+        ]
         if any(key is _UNSNAPSHOTTABLE or item is _UNSNAPSHOTTABLE for key, item in items):
             return _UNSNAPSHOTTABLE
         try:
@@ -93,37 +126,54 @@ def _snapshot_builtin_container(value: list | tuple | dict | set | frozenset, ac
         except Exception:  # ruff: ignore[blind-except]
             return _UNSNAPSHOTTABLE
     else:
-        members = [_snapshot_user_value(item, active) for item in value]
+        members = [_snapshot_user_value(item, active, completed) for item in value]
         if any(item is _UNSNAPSHOTTABLE for item in members):
             return _UNSNAPSHOTTABLE
         try:
             snapshot = {list: list, tuple: tuple, set: set, frozenset: frozenset}[type(value)](members)
         except Exception:  # ruff: ignore[blind-except]
             return _UNSNAPSHOTTABLE
+    # Dict and set reconstruction can collapse keys that compare alike.
+    # Compare shared descendants only once, including custom equality checks.
     try:
-        return snapshot if bool(snapshot == value) else _UNSNAPSHOTTABLE
+        return snapshot if _snapshotted_values_equal(snapshot, value) else _UNSNAPSHOTTABLE
     except Exception:  # ruff: ignore[blind-except]
         return _UNSNAPSHOTTABLE
 
 
-def _snapshot_builtin_with_cycle_guard(value: list | tuple | dict | set | frozenset, active: set[int] | None) -> object:
+def _snapshot_builtin_with_cycle_guard(
+    value: list | tuple | dict | set | frozenset, active: set[int] | None, completed: dict[int, object] | None
+) -> object:
     if active is None:
         active = set()
-    if id(value) in active:
+    if completed is None:
+        completed = {}
+    identity = id(value)
+    if identity in active:
         return _UNSNAPSHOTTABLE
-    active.add(id(value))
+    if identity in completed:
+        return completed[identity]
+    active.add(identity)
     try:
-        return _snapshot_builtin_container(value, active)
+        snapshot = _snapshot_builtin_container(value, active, completed)
     except RecursionError:
         # A deeply nested acyclic value is still unsafe to snapshot.
         return _UNSNAPSHOTTABLE
+    else:
+        if snapshot is not _UNSNAPSHOTTABLE:
+            completed[identity] = snapshot
+        return snapshot
     finally:
-        active.remove(id(value))
+        active.remove(identity)
 
 
-def _snapshot_user_value(value: object, active: set[int] | None = None) -> object:
+def _snapshot_user_value(
+    value: object, active: set[int] | None = None, completed: dict[int, object] | None = None
+) -> object:
     if type(value) in _BUILTIN_CONTAINER_TYPES:
-        return _snapshot_builtin_with_cycle_guard(cast("list | tuple | dict | set | frozenset", value), active)
+        return _snapshot_builtin_with_cycle_guard(
+            cast("list | tuple | dict | set | frozenset", value), active, completed
+        )
     # Django's scalar choices deepcopy to the same Enum member. Their stored
     # values are immutable scalars and compare with the original member.
     if isinstance(value, (TextChoices, IntegerChoices)):
@@ -161,7 +211,7 @@ def _changed_snapshotted_user_fields(user: Model, original: dict[str, object]) -
         if current is before:
             continue
         try:
-            differs = not bool(before == current)
+            differs = not _snapshotted_values_equal(before, current)
         except Exception as exc:
             raise AuthConfigurationError(
                 None,
