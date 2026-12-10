@@ -637,7 +637,7 @@ class TestSessionPartialInput(TestCase):
                     data["id"] = "other-provider-user"
 
                 response = client.get(self.url, data)
-                self.assertNotEqual(response.status_code, 200)
+                self.assertRedirects(response, "/error/", fetch_redirect_response=False)
                 self.assertFalse(get_user_model().objects.exists())
                 self.assertFalse(UserSocialAuth.objects.exists())
 
