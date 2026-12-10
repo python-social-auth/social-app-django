@@ -21,9 +21,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   field values remain supported. Routine profile updates do not load or copy
   unrelated deferred user fields. Property transfer rejects custom field
   values without stable equality instead of treating them as changed and
-  overwriting a concurrent update. Immutable NaN values and Django scalar
-  choices remain supported; custom values that return themselves when copied
-  or raise during comparison fail closed.
+  overwriting a concurrent update. Immutable NaN values, Django scalar
+  choices, and built-in containers of safely copied values remain supported;
+  cyclic or excessively nested containers and custom values that return
+  themselves when copied or raise during comparison fail closed.
 - Recheck authentication when the marked IdP launch form reaches `social:begin`.
   Under `SameSite=Strict`, this POST can carry a session cookie absent from the
   cross-site GET. Custom launch templates must render every `fields` entry.

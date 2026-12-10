@@ -359,13 +359,108 @@ class TestUserSocialAuth(TestCase):
         def set_display_name(user, value):
             user.first_name = value
 
+        cycle = []
+        cycle.append(cycle)
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            for index, value in enumerate((
+                SelfCopying(),
+                (SelfCopying(),),
+                frozenset((SelfCopying(),)),
+                ([SelfCopying()],),
+                [SelfCopying()],
+                {"nested": [SelfCopying()]},
+                cycle,
+            )):
+                with self.subTest(index=index):
+                    user = self.user_model._default_manager.get(pk=self.user.pk)
+                    user.email = value
+                    with self.assertRaises(AuthConfigurationError) as caught:
+                        django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+                    self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "")
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_rejects_excessively_nested_field(self):
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+
+        nested = []
+        for _ in range(600):
+            nested = [nested]
+
         with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
             user = self.user_model._default_manager.get(pk=self.user.pk)
-            user.email = SelfCopying()
+            user.email = nested
             with self.assertRaises(AuthConfigurationError) as caught:
                 django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
 
         self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "")
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_rejects_container_copy_or_comparison_errors(  # ruff: ignore[complex-structure]
+        self,
+    ):
+        class HashFailsAfterCopy:
+            def __init__(self, copied=False):
+                self.copied = copied
+
+            def __deepcopy__(self, _memo):
+                return type(self)(copied=True)
+
+            def __hash__(self):
+                if self.copied:
+                    raise TypeError
+                return 1
+
+            def __eq__(self, other):
+                return isinstance(other, HashFailsAfterCopy)
+
+        class UnstableEquality:
+            __hash__ = None
+
+            def __init__(self, fail_on_second):
+                self.fail_on_second = fail_on_second
+                self.comparisons = 0
+
+            def __deepcopy__(self, _memo):
+                return type(self)(self.fail_on_second)
+
+            def __eq__(self, other):
+                self.comparisons += 1
+                if self.comparisons > 1:
+                    if self.fail_on_second:
+                        raise RuntimeError
+                    return False
+                return isinstance(other, UnstableEquality)
+
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+
+        values = (
+            {HashFailsAfterCopy(): "value"},
+            {HashFailsAfterCopy()},
+            [UnstableEquality(fail_on_second=True)],
+            [UnstableEquality(fail_on_second=False)],
+        )
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            for index, value in enumerate(values):
+                with self.subTest(index=index):
+                    user = self.user_model._default_manager.get(pk=self.user.pk)
+                    user.email = value
+                    with self.assertRaises(AuthConfigurationError) as caught:
+                        django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+                    self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+
         self.user.refresh_from_db()
         self.assertEqual(self.user.first_name, "")
 
@@ -1164,6 +1259,47 @@ class TestPrimaryKeyUserDetails(TransactionTestCase):
         finally:
             with connection.schema_editor() as editor:
                 editor.delete_model(ChoiceProfile)
+
+    @isolate_apps()
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"name": "display_name"})
+    def test_mapped_property_accepts_immutable_container_field_values(self):
+        class JSONProfile(models.Model):
+            name = models.CharField(max_length=50)
+            metadata = models.JSONField(default=tuple)
+
+            class Meta:
+                app_label = "tests"
+
+            @property
+            def display_name(self):
+                return self.name
+
+            @display_name.setter
+            def display_name(self, value):
+                self.name = value
+
+        with connection.schema_editor() as editor:
+            editor.create_model(JSONProfile)
+        try:
+            shared = [1]
+            for value in ((), ("a", 1), frozenset(("a", "b")), (shared, shared)):
+                with self.subTest(value=value):
+                    profile = JSONProfile.objects.create(name="Before")
+                    self.assertEqual(profile.metadata, ())
+                    profile.metadata = value
+                    django_user_details(DjangoStrategy(DjangoStorage), {"name": "After"}, None, profile)
+                    profile.refresh_from_db()
+                    self.assertEqual((profile.name, profile.metadata), ("After", []))
+
+            nested = {"outer": [1, {"name": "value"}]}
+            profile = JSONProfile.objects.create(name="Before", metadata=nested)
+            loaded = JSONProfile.objects.get(pk=profile.pk)
+            django_user_details(DjangoStrategy(DjangoStorage), {"name": "After"}, None, loaded)
+            profile.refresh_from_db()
+            self.assertEqual((profile.name, profile.metadata), ("After", nested))
+        finally:
+            with connection.schema_editor() as editor:
+                editor.delete_model(JSONProfile)
 
     @isolate_apps()
     @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"name": "display_name"})
