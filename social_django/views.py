@@ -16,7 +16,13 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 from social_core.actions import do_auth, do_complete, do_disconnect
 from social_core.backends.legacy import LegacyAuth
-from social_core.utils import PARTIAL_TOKEN_SESSION_NAME, setting_name, social_logger
+from social_core.utils import (
+    PARTIAL_PIPELINE_ALLOW_EXTERNAL_RESUME,
+    PARTIAL_TOKEN_PENDING_SESSION_NAME,
+    PARTIAL_TOKEN_SESSION_NAME,
+    setting_name,
+    social_logger,
+)
 
 from .constants import LaunchBridge, RedirectParamName
 from .utils import (
@@ -274,6 +280,51 @@ def _discard_session_partial_of_other_user(request):
         strategy.clean_partial_pipeline(token)
 
 
+def _submits_session_partial_input(request):
+    """
+    Tell whether the request hands its parameters to the session's halted pipeline.
+
+    Core resumes a pipeline selected from the session without confirmation,
+    with the request's parameters as the input of the halted step. Only the
+    session cookie authorizes that, so the request is a local form submission.
+    Provider responses are validated by the backend and external resumes by
+    the confirmation page instead.
+    """
+    strategy = request.social_strategy
+    backend = request.backend
+    data = backend.data
+    token = strategy.session_get(PARTIAL_TOKEN_SESSION_NAME)
+    # A provider response starts its own pipeline.
+    if not token or backend.answers_pending_request(data):
+        return False
+    token_name = backend.setting("PARTIAL_PIPELINE_TOKEN_NAME", "partial_token")
+    # Another pipeline's token asks for an external resume, and the session's
+    # own token alone gives the step no input.
+    if (data.get(token_name) or token) != token or all(name == token_name for name in data):
+        return False
+    confirmation_parameter = backend.setting(
+        "PARTIAL_PIPELINE_EXTERNAL_RESUME_CONFIRMATION_PARAMETER",
+        "partial_pipeline_confirm",
+    )
+    # A confirmation answers the pending external resume, which core binds to
+    # a session nonce.
+    if (
+        confirmation_parameter
+        and confirmation_parameter in data
+        and strategy.session_get(PARTIAL_TOKEN_PENDING_SESSION_NAME)
+    ):
+        return False
+    partial = strategy.partial_load(token)
+    if partial is None or partial.backend != backend.name or partial.pipeline_type != "authentication":
+        return False
+    # Core does not resume a pipeline with another identity's response.
+    id_key = backend.id_key()
+    if id_key and id_key in data and data.get(id_key) != partial.kwargs.get("uid"):
+        return False
+    # Pipelines that allow external resumes confirm request parameters first.
+    return not partial.data.get(PARTIAL_PIPELINE_ALLOW_EXTERNAL_RESUME)
+
+
 def _complete(request, backend, *args, **kwargs):
     _discard_session_partial_of_other_user(request)
     kwargs.update(
@@ -286,8 +337,9 @@ def _complete(request, backend, *args, **kwargs):
 
 # Legacy backends have no provider callback. A request carrying their identity
 # field is a local form submission and needs the same protections as
-# ``social:begin``. Partial-pipeline resumes do not carry that field.
-_complete_legacy_form = require_POST(csrf_protect(_complete))
+# ``social:begin``. So does a request carrying input for a pipeline step
+# halted in the session; GET input is stripped before redisplaying the step.
+_complete_local_form = require_POST(csrf_protect(_complete))
 
 
 @never_cache
@@ -297,7 +349,14 @@ _complete_legacy_form = require_POST(csrf_protect(_complete))
 def complete(request, backend, *args, **kwargs):
     """Authentication complete view"""
     if isinstance(request.backend, LegacyAuth) and request.backend.id_key() in request.backend.data:
-        return _complete_legacy_form(request, backend, *args, **kwargs)
+        return _complete_local_form(request, backend, *args, **kwargs)
+    if _submits_session_partial_input(request):
+        if request.method == "GET":
+            # Drop request parameters and redisplay the paused step. A stale
+            # callback or bookmarked step URL should not strand the user on
+            # a method error, and its parameters must not reach the pipeline.
+            return HttpResponseRedirect(reverse(f"{NAMESPACE}:complete", args=[backend]))
+        return _complete_local_form(request, backend, *args, **kwargs)
     return _complete(request, backend, *args, **kwargs)
 
 
@@ -395,6 +454,10 @@ def _do_login(backend, user, social_user):
             timedelta(seconds=session_expiry) if session_expiry else session_expiry
         )
     except OverflowError:
-        # The timestamp we used wasn't in the range of values supported by
-        # Django for session length; use the platform default. We tried.
-        backend.strategy.request.session.set_expiry(DEFAULT_SESSION_TIMEOUT)
+        if session_expiry is not None and session_expiry < 0:
+            # An unrepresentable past date is still expired. The platform
+            # default would give this session a fresh lifetime instead.
+            backend.strategy.request.session.set_expiry(timedelta(seconds=-1))
+        else:
+            # Django cannot represent a future expiry this large.
+            backend.strategy.request.session.set_expiry(DEFAULT_SESSION_TIMEOUT)

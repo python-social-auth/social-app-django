@@ -3,6 +3,25 @@
 from django.conf import settings
 from django.db import migrations
 
+BATCH_SIZE = 500
+
+
+def _update_exact_provider(manager, provider, key):
+    last_pk = None
+    while True:
+        candidates = manager.filter(provider=provider, id_key="")
+        if last_pk is not None:
+            candidates = candidates.filter(pk__gt=last_pk)
+        rows = list(candidates.order_by("pk").values_list("pk", "provider")[:BATCH_SIZE])
+        if not rows:
+            break
+        last_pk = rows[-1][0]
+        # Database collation may equate providers that differ in case.
+        exact = [pk for pk, stored in rows if stored == provider]
+        if exact:
+            manager.filter(pk__in=exact, id_key="").update(id_key=key)
+
+
 # Audited against social-core 5.2.0. Keep this independent of installed backends
 # and current configuration: both can change after associations were created.
 # Google selected email by default through get_user_id(), not class ID_KEY.
@@ -231,7 +250,7 @@ def backfill_id_keys(apps, schema_editor):
     manager = social_auth.objects.using(schema_editor.connection.alias)
     for provider, key in old_keys.items():
         if key is not None:
-            manager.filter(provider=provider, id_key="").update(id_key=key)
+            _update_exact_provider(manager, provider, key)
 
 
 class Migration(migrations.Migration):

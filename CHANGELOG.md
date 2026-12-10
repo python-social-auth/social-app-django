@@ -17,6 +17,28 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   local name was suffixed. Such logins now fail with
   `AuthConfigurationError` until the field is protected. The Django pipeline
   also rejects mapped properties whose setters change the user's primary key.
+- Compare provider names exactly in the identifier-key migrations 0020 and 0021.
+  On databases with case-insensitive comparisons, such as the MySQL and MariaDB
+  defaults, a custom provider whose name differs from a built-in one only in
+  letter case received the built-in key instead of its `SOCIAL_AUTH_OLD_ID_KEYS`
+  entry. Case-variant custom providers without an override now remain unlabelled
+  and need saved identifier evidence or an explicit historical-key override to
+  log in. Databases that already applied migration 0020 are not relabelled;
+  review `id_key` on the associations of such providers.
+
+### Breaking
+
+- Require CSRF-protected POST requests for parameters submitted to
+  `social:complete` for a pipeline step halted in the session, preventing
+  cross-site requests from answering the step for the user. Forms of custom
+  `@partial` steps must POST with a CSRF token; redirects that resume without
+  parameters are unaffected. GET requests carrying step input return to the
+  paused step without submitting that input.
+
+### Fixed
+
+- Keep sessions expired when a provider expiry is too far in the past for
+  Django to represent, instead of giving them the default session lifetime.
 
 ## [8.2.0](https://github.com/python-social-auth/social-app-django/releases/tag/8.2.0) - 2026-11-27
 
