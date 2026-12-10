@@ -1676,7 +1676,7 @@ class TestAssociation(TestCase):
         other = Association.objects.create(
             server_url="https://lögin.example/openid",
             handle="a",
-            secret="Yg==\n",  # ruff: ignore[hardcoded-password-func-arg]
+            secret="Yg==\n",  # ruff: ignore[hardcoded-password-argument]
             issued=1,
             lifetime=2,
             assoc_type="c",
@@ -1706,7 +1706,7 @@ class TestAssociation(TestCase):
             previous = Association.objects.create(
                 server_url="https://LOGIN.example/openid",
                 handle="A",
-                secret="b2xk\n",  # ruff: ignore[hardcoded-password-func-arg]
+                secret="b2xk\n",  # ruff: ignore[hardcoded-password-argument]
                 issued=1,
                 lifetime=2,
                 assoc_type="HMAC-SHA1",
@@ -1759,7 +1759,7 @@ class TestAssociation(TestCase):
         previous = Association.objects.create(
             server_url="https://lögin.example/openid",
             handle="a",
-            secret="b2xk\n",  # ruff: ignore[hardcoded-password-func-arg]
+            secret="b2xk\n",  # ruff: ignore[hardcoded-password-argument]
             issued=1,
             lifetime=2,
             assoc_type="HMAC-SHA1",
@@ -1815,7 +1815,7 @@ class TestPartial(TestCase):
         token_value = "x"  # ruff: ignore[hardcoded-password-string]
         p = Partial.objects.create(token=token_value, backend="y", data={})
         self.assertEqual(Partial.load(token=token_value), p)
-        self.assertIsNone(Partial.load(token="y"))  # ruff: ignore[hardcoded-password-func-arg]
+        self.assertIsNone(Partial.load(token="y"))  # ruff: ignore[hardcoded-password-argument]
         self.assertIsNone(DjangoStrategy(DjangoStorage).partial_load("missing"))
 
         Partial.destroy(token=token_value)
@@ -1824,7 +1824,7 @@ class TestPartial(TestCase):
     @staticmethod
     def create_partial(age: timedelta, *, now: datetime | None = None) -> Partial:
         partial = Partial.objects.create(
-            token="x",  # ruff: ignore[hardcoded-password-func-arg]
+            token="x",  # ruff: ignore[hardcoded-password-argument]
             backend="y",
             data={"args": [], "kwargs": {}},
         )

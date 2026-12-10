@@ -107,7 +107,7 @@ class GroupSyncTest(TestCase):
     @override_settings(
         AUTHENTICATION_BACKENDS=("social_core.backends.mediawiki.MediaWiki",),
         SOCIAL_AUTH_MEDIAWIKI_KEY="key",
-        SOCIAL_AUTH_MEDIAWIKI_SECRET="secret",  # ruff: ignore[hardcoded-password-func-arg]
+        SOCIAL_AUTH_MEDIAWIKI_SECRET="secret",  # ruff: ignore[hardcoded-password-argument]
         SOCIAL_AUTH_MEDIAWIKI_URL="https://example.com/wiki",
     )
     def test_mediawiki_default_login_does_not_assign_many_to_many_details(self):

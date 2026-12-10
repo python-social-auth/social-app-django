@@ -123,7 +123,7 @@ def _snapshot_builtin_container(
             return _UNSNAPSHOTTABLE
         try:
             snapshot = dict(items)
-        except Exception:  # ruff: ignore[blind-except]
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             return _UNSNAPSHOTTABLE
     else:
         members = [_snapshot_user_value(item, active, completed) for item in value]
@@ -131,13 +131,13 @@ def _snapshot_builtin_container(
             return _UNSNAPSHOTTABLE
         try:
             snapshot = {list: list, tuple: tuple, set: set, frozenset: frozenset}[type(value)](members)
-        except Exception:  # ruff: ignore[blind-except]
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             return _UNSNAPSHOTTABLE
     # Dict and set reconstruction can collapse keys that compare alike.
     # Compare shared descendants only once, including custom equality checks.
     try:
         return snapshot if _snapshotted_values_equal(snapshot, value) else _UNSNAPSHOTTABLE
-    except Exception:  # ruff: ignore[blind-except]
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]
         return _UNSNAPSHOTTABLE
 
 
@@ -192,7 +192,7 @@ def _snapshot_user_value(
                 return _UNSNAPSHOTTABLE
         elif not bool(snapshot == value):
             return _UNSNAPSHOTTABLE
-    except Exception:  # ruff: ignore[blind-except]
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]
         # A normal field update needs no snapshot. Property transfer must
         # fail closed if an arbitrary custom field cannot be compared safely.
         return _UNSNAPSHOTTABLE
@@ -720,7 +720,7 @@ class DjangoUserMixin(UserMixin):
         return matches[0] if matches else None
 
     @classmethod
-    def get_social_auth_for_user(cls, user, provider=None, id=None):  # ruff: ignore[builtin-argument-shadowing]
+    def get_social_auth_for_user(cls, user, provider=None, id=None):  # ruff: ignore[builtin-parameter-shadowing]
         qs = cls._manager().filter(user=user)
 
         if provider:
