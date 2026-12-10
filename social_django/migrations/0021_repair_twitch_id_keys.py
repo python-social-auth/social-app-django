@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from django.db.backends.base.schema import BaseDatabaseSchemaEditor
     from django.db.migrations.state import StateApps
 
+BATCH_SIZE = 500
 
 # Frozen class paths avoid importing installed backends in a historical migration.
 # Current configuration is only a default: overrides describe historical usage.
@@ -36,9 +37,20 @@ def repair_twitch_id_keys(apps: StateApps, schema_editor: BaseDatabaseSchemaEdit
         raise ValueError(msg)
 
     if key == "sub":
-        social_auth.objects.using(schema_editor.connection.alias).filter(provider="twitch", id_key="id").update(
-            id_key="sub"
-        )
+        manager = social_auth.objects.using(schema_editor.connection.alias)
+        last_pk = None
+        while True:
+            candidates = manager.filter(provider="twitch", id_key="id")
+            if last_pk is not None:
+                candidates = candidates.filter(pk__gt=last_pk)
+            rows = list(candidates.order_by("pk").values_list("pk", "provider")[:BATCH_SIZE])
+            if not rows:
+                break
+            last_pk = rows[-1][0]
+            # Database collation may equate providers that differ in case.
+            exact = [pk for pk, stored in rows if stored == "twitch"]
+            if exact:
+                manager.filter(pk__in=exact, id_key="id").update(id_key="sub")
 
 
 class Migration(migrations.Migration):

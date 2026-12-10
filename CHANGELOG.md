@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+### Security
+
+- Compare provider names exactly in the identifier-key migrations 0020 and 0021.
+  On databases with case-insensitive comparisons, such as the MySQL and MariaDB
+  defaults, a custom provider whose name differs from a built-in one only in
+  letter case received the built-in key instead of its `SOCIAL_AUTH_OLD_ID_KEYS`
+  entry. Case-variant custom providers without an override now remain unlabelled
+  and need saved identifier evidence or an explicit historical-key override to
+  log in. Databases that already applied migration 0020 are not relabelled;
+  review `id_key` on the associations of such providers.
+
 ### Breaking
 
 - Require CSRF-protected POST requests for parameters submitted to
