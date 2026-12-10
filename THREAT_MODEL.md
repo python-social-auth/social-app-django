@@ -87,7 +87,7 @@ the affected guarantee; supported configuration details belong in
 | --- | --- |
 | Association lookup matches provider, UID, and requested identifier key exactly, including under case-insensitive database comparisons; migrations preserve uniqueness, reject conflicts, and revalidate evidence under lock | A provider identity resolves or migrates to another user's association |
 | Standard linking and disconnection preserve the current authenticated local user | One user links to or disconnects another user's association |
-| Local initiation, disconnection, and legacy login-form completion require a CSRF-protected POST; provider callbacks instead rely on core protocol validation | A protected transition succeeds without required intent or protocol proof |
+| Local initiation, disconnection, legacy login-form completion, and request input for a session-held partial step require a CSRF-protected POST; provider callbacks instead rely on core protocol validation | A protected transition succeeds without required intent or protocol proof |
 | External partial resumes require explicit session-bound confirmation and preserve saved ownership | An attacker resumes or rebinds another user's flow without the required confirmation |
 | Request-derived authentication/disconnection redirects obey core sanitization and trusted host/scheme allowlists | A redirect escapes the supported boundary |
 | Enabled launch bridges constrain issuers to supported HTTPS identities, targets to approved destinations, and forwarded fields to configured names; admit app launches only from same-origin, direct, or explicitly trusted initiators; protect against framing; and bridge initiation into a CSRF-protected POST | An unapproved issuer/target/field, an untrusted cross-site initiator, or a framed launch bypasses the documented controls |
@@ -170,7 +170,7 @@ disconnection pipeline. These patterns may justify discretionary hardening.
 
 | Known non-finding | Boundary or qualification |
 | --- | --- |
-| Provider completion is CSRF-exempt | Core protocol checks supply callback validation; legacy local forms still require CSRF-protected POST |
+| Provider completion is CSRF-exempt | Core protocol checks supply callback validation; legacy local forms and session-held partial step input still require CSRF-protected POST |
 | Launch requests omit Fetch Metadata | These headers are optional defense in depth, not credentials |
 | General redirects are external after sanitization is explicitly disabled | The guarantee was removed; independent bridge checks remain |
 | Database dumps expose stored tokens/secrets | At-rest encryption is not provided; package-caused requester disclosure remains valid |
