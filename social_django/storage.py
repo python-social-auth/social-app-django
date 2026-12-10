@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import re
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, timedelta
 from time import time as _time
 from typing import TYPE_CHECKING, cast
@@ -19,7 +21,7 @@ from django.db.models.functions import Cast
 from django.db.utils import IntegrityError
 from django.utils import timezone
 from social_core.backends.utils import load_backends
-from social_core.exceptions import AuthAssociationError, AuthCredentialError
+from social_core.exceptions import AuthAssociationError, AuthConfigurationError, AuthCredentialError
 from social_core.identifiers import identifier_matches
 from social_core.storage import (
     AssociationMixin,
@@ -35,6 +37,18 @@ from social_core.utils import setting_name
 SQLITE_UNIQUE_ERROR_CODE = getattr(sqlite3, "SQLITE_CONSTRAINT_UNIQUE", 2067)
 SQLITE_PRIMARY_KEY_ERROR_CODE = getattr(sqlite3, "SQLITE_CONSTRAINT_PRIMARYKEY", 1555)
 MYSQL_DUPLICATE_KEY_ERROR_CODE = 1062
+_ORIGINAL_USER_PK: ContextVar[tuple[int, object] | None] = ContextVar("social_django_original_user_pk", default=None)
+
+
+@contextmanager
+def preserve_user_primary_key(user):
+    """Keep the persisted key while core applies provider profile fields."""
+    token = _ORIGINAL_USER_PK.set((id(user), user.pk))
+    try:
+        yield
+    finally:
+        _ORIGINAL_USER_PK.reset(token)
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -111,6 +125,32 @@ class DjangoUserMixin(UserMixin):
 
     @classmethod
     def changed_fields(cls, user, fields: set[str]) -> None:
+        original = _ORIGINAL_USER_PK.get()
+        if original is not None and original[0] == id(user) and user.pk != original[1]:
+            raise AuthConfigurationError(
+                None,
+                "The primary key of a user cannot be updated",
+                code="invalid_setting",
+                parameter="PROTECTED_USER_FIELDS",
+                stage="pipeline",
+            )
+        meta = user._meta
+        primary_key = {
+            name
+            for field in meta.concrete_fields
+            if field.primary_key or field in meta.pk_fields
+            for name in (field.name, field.attname)
+        }
+        if fields & (primary_key | {"pk"}):
+            # Model.save() finds the row by the new key: it would write this user
+            # over the one who has that key, or insert a copy when nobody has.
+            raise AuthConfigurationError(
+                None,
+                "The primary key of a user cannot be updated",
+                code="invalid_setting",
+                parameter="PROTECTED_USER_FIELDS",
+                stage="pipeline",
+            )
         if getattr(cls.changed, "__func__", cls.changed) is not getattr(
             DjangoUserMixin.changed, "__func__", DjangoUserMixin.changed
         ):

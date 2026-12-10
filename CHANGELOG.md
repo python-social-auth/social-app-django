@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Refuse to update a primary key of the user model from provider data. With a
+  natural primary key, such as `username`, that is not listed in
+  `SOCIAL_AUTH_PROTECTED_USER_FIELDS`, a provider account whose profile name
+  matched another user's key was saved over that user and logged in as them;
+  an unused key created a copy. This could happen on first sign-up when the
+  local name was suffixed. Such logins now fail with
+  `AuthConfigurationError` until the field is protected. The Django pipeline
+  also rejects mapped properties whose setters change the user's primary key.
+
 ## [8.2.0](https://github.com/python-social-auth/social-app-django/releases/tag/8.2.0) - 2026-11-27
 
 ### Added
