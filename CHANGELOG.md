@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+### Breaking
+
+- Require CSRF-protected POST requests for parameters submitted to
+  `social:complete` for a pipeline step halted in the session, preventing
+  cross-site requests from answering the step for the user. Forms of custom
+  `@partial` steps must POST with a CSRF token; redirects that resume without
+  parameters are unaffected. GET requests carrying step input return to the
+  paused step without submitting that input.
+
 ### Fixed
 
 - Keep sessions expired when a provider expiry is too far in the past for
