@@ -17,6 +17,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import include, path, reverse
 from django.utils import timezone
 from social_core.backends.open_id_connect import OpenIdConnectAuth
+from social_core.pipeline.partial import partial
 from social_core.utils import PARTIAL_TOKEN_PENDING_REQUEST_SESSION_NAME
 
 from social_django import views
@@ -113,6 +114,18 @@ class LaunchRedirectURLConf:
 
 def send_validation(strategy, backend, code, partial_token):
     """Validation sender replaced by a mock in email confirmation tests."""
+
+
+@partial
+def require_email(strategy, details, user=None, *args, **kwargs):
+    """Application step asking new users for the address their provider did not supply."""
+    if user or details.get("email"):
+        return None
+    email = strategy.request_data().get("email")
+    if not email:
+        return strategy.redirect("/email-form/")
+    details["email"] = email
+    return None
 
 
 @override_settings(
@@ -475,6 +488,102 @@ class TestEmailConfirmation(TestCase):
             self.assertTrue(Partial.objects.filter(token=token).exists())
             self.assertFalse(get_user_model().objects.filter(email=code.email).exists())
             send_email.assert_called_once()
+
+
+@override_settings(
+    SOCIAL_AUTH_FACEBOOK_KEY="1",
+    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_PIPELINE=(
+        "social_core.pipeline.social_auth.social_details",
+        "social_core.pipeline.social_auth.social_uid",
+        "social_core.pipeline.social_auth.social_user",
+        "social_core.pipeline.user.get_username",
+        "tests.test_views.require_email",
+        "social_core.pipeline.user.create_user",
+        "social_core.pipeline.social_auth.associate_user",
+    ),
+    LOGIN_REDIRECT_URL="/done/",
+    SOCIAL_AUTH_LOGIN_ERROR_URL="/error/",
+)
+class TestSessionPartialInput(TestCase):
+    def setUp(self):
+        self.url = reverse("social:complete", kwargs={"backend": "facebook"})
+
+    def provider_login(self, client: Client):
+        state = begin_facebook_login(client)
+        with mock.patch("social_core.backends.base.BaseAuth.request") as provider_request:
+            provider_request.return_value.json.side_effect = [
+                {"access_token": "123"},
+                {"id": "facebook-user-123"},
+            ]
+            return client.get(self.url, {"code": "2", "state": state})
+
+    def halted_client(self) -> Client:
+        client = Client(enforce_csrf_checks=True)
+        self.assertRedirects(self.provider_login(client), "/email-form/", fetch_redirect_response=False)
+        return client
+
+    def test_step_input_requires_post(self):
+        for probe in (
+            {},
+            {"partial_token": ""},
+            {"id": "facebook-user-123"},
+            {"partial_pipeline_confirm": "1"},
+        ):
+            with self.subTest(probe=probe):
+                client = self.halted_client()
+                token = client.session["partial_pipeline_token"]
+                response = client.get(self.url, {"email": "attacker@example.com", **probe})
+                self.assertRedirects(response, self.url, fetch_redirect_response=False)
+                self.assertRedirects(client.get(response.url), "/email-form/", fetch_redirect_response=False)
+                self.assertIn("partial_pipeline_token", client.session)
+                self.assertFalse(get_user_model().objects.exists())
+
+        client = self.halted_client()
+        token = client.session["partial_pipeline_token"]
+        response = client.get(self.url, {"email": "attacker@example.com", "partial_token": token})
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        self.assertRedirects(client.get(response.url), "/email-form/", fetch_redirect_response=False)
+        self.assertFalse(get_user_model().objects.exists())
+
+    def test_step_input_requires_csrf_token(self):
+        client = self.halted_client()
+        response = client.post(self.url, {"email": "attacker@example.com"})
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(get_user_model().objects.exists())
+
+        csrf_token = client.cookies[settings.CSRF_COOKIE_NAME].value
+        response = client.post(self.url, {"email": "user@example.com", "csrfmiddlewaretoken": csrf_token})
+        self.assertRedirects(response, "/done/", fetch_redirect_response=False)
+        association = UserSocialAuth.objects.get(provider="facebook", uid="facebook-user-123")
+        self.assertEqual(association.user.email, "user@example.com")
+        self.assertEqual(int(client.session["_auth_user_id"]), association.user_id)
+        self.assertFalse(Partial.objects.exists())
+
+    def test_resume_without_input_accepts_get(self):
+        client = self.halted_client()
+        self.assertRedirects(client.get(self.url), "/email-form/", fetch_redirect_response=False)
+        token = client.session["partial_pipeline_token"]
+        response = client.get(self.url, {"partial_token": token})
+        self.assertRedirects(response, "/email-form/", fetch_redirect_response=False)
+        self.assertFalse(get_user_model().objects.exists())
+
+    def test_provider_response_is_not_step_input(self):
+        client = self.halted_client()
+        token = client.session["partial_pipeline_token"]
+        self.assertRedirects(self.provider_login(client), "/email-form/", fetch_redirect_response=False)
+        self.assertNotEqual(client.session["partial_pipeline_token"], token)
+
+    def test_other_users_flow_is_discarded_before_input_check(self):
+        client = self.halted_client()
+        # login() keeps the data of the anonymous session.
+        client.force_login(get_user_model()._default_manager.create_user(username="existing"))
+        self.assertIn("partial_pipeline_token", client.session)
+        response = client.get(self.url, {"email": "attacker@example.com"})
+        self.assertRedirects(response, "/error/", fetch_redirect_response=False)
+        self.assertNotIn("partial_pipeline_token", client.session)
+        self.assertFalse(Partial.objects.exists())
+        self.assertFalse(UserSocialAuth.objects.exists())
 
 
 @override_settings(

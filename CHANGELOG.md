@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Require CSRF-protected POST requests for parameters submitted to
+  `social:complete` for a pipeline step halted in the session, preventing
+  cross-site requests from answering the step for the user. Forms of custom
+  `@partial` steps must POST with a CSRF token; redirects that resume without
+  parameters are unaffected. GET requests carrying step input return to the
+  paused step without submitting that input.
+
 ## [8.2.0](https://github.com/python-social-auth/social-app-django/releases/tag/8.2.0) - 2026-11-27
 
 ### Added
