@@ -10,7 +10,8 @@ SEC_FETCH_SITE_NONE: Final[str] = "none"
 # Blocked Sec-Fetch-Mode headers that indicate framing or embedding
 BLOCKED_SEC_FETCH_MODES: Final[tuple[str, ...]] = ("iframe", "frame", "embed")
 # Form fields set by app_launch itself, which configured forwarded parameters cannot override
-APP_LAUNCH_RESERVED_PARAMS: Final[frozenset[str]] = frozenset({"csrfmiddlewaretoken", "iss", "next"})
+APP_LAUNCH_RESERVED_PARAMS: Final[frozenset[str]] = frozenset({"csrfmiddlewaretoken", "iss", "next", "idp_launch"})
+IDP_LAUNCH_FIELD: Final[str] = "idp_launch"
 
 
 class RedirectParamName(StrEnum):
