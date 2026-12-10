@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Security
 
+- Recheck authentication when the marked IdP launch form reaches `social:begin`.
+  Under `SameSite=Strict`, this POST can carry a session cookie absent from the
+  cross-site GET. Custom launch templates must render every `fields` entry.
+  Redirects for signed-in users cannot lead to another launch bridge.
+  The `idp_launch` marker is reserved and cannot be forwarded from an app launch
+  query string even if named in `SOCIAL_AUTH_APP_LAUNCH_FORWARDED_PARAMS`.
 - Reject user creation when saving the new user would overwrite an existing
   user that has the same primary key, such as a username or email address.
 - Refuse to update a primary key of the user model from provider data. With a

@@ -112,6 +112,13 @@ class LaunchRedirectURLConf:
     )
 
 
+class RootLaunchURLConf:
+    urlpatterns = (
+        path("", views.idp_launch, {"backend": "mock-oidc"}),
+        path("", include("tests.urls")),
+    )
+
+
 def send_validation(strategy, backend, code, partial_token):
     """Validation sender replaced by a mock in email confirmation tests."""
 
@@ -1299,6 +1306,50 @@ class TestLaunchViews(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response["Location"], settings.LOGIN_REDIRECT_URL)
 
+    def test_authenticated_idp_launch_avoids_bridge_login_redirect(self):
+        user = get_user_model()._default_manager.create_user(username="bridge_fallback_user")
+        self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        app = reverse("social:app_launch", kwargs={"backend": "facebook"})
+        for fallback in (app, url):
+            with self.subTest(fallback=fallback), override_settings(LOGIN_REDIRECT_URL=fallback):
+                response = self.client.get(url, {"iss": "https://idp.example.com"})
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response["Location"], "/")
+
+                response = self.client.get(
+                    url,
+                    {"iss": "https://idp.example.com", "target_link_uri": app},
+                )
+                self.assertEqual(response["Location"], "/")
+
+                with mock.patch("social_django.views.do_auth", return_value=HttpResponse()) as do_auth:
+                    response = self.client.post(
+                        reverse("social:begin", args=["mock-oidc"]),
+                        {"idp_launch": "1", "next": app},
+                    )
+                do_auth.assert_not_called()
+                self.assertEqual(response["Location"], "/")
+
+    @override_settings(ROOT_URLCONF=RootLaunchURLConf, LOGIN_REDIRECT_URL="/app-launch/mock-oidc/")
+    def test_authenticated_idp_launch_rejects_bridge_at_site_root(self):
+        user = get_user_model()._default_manager.create_user(username="root_launch_fallback_user")
+        self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        response = self.client.get(url, {"iss": "https://idp.example.com"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_authenticated_idp_launch_revalidates_posted_target(self):
+        user = get_user_model()._default_manager.create_user(username="unsafe_target_user")
+        self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+        with mock.patch("social_django.views.resolve_redirect_uri", return_value="https://evil.example/redirect"):
+            response = self.client.post(
+                reverse("social:begin", args=["mock-oidc"]),
+                {"idp_launch": "1", "next": "https://evil.example/redirect"},
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], settings.LOGIN_REDIRECT_URL)
+
     @override_settings(SOCIAL_AUTH_ALLOWED_REDIRECT_HOSTS=["frontend.example.com"])
     def test_idp_launch_keeps_external_frontend_path_matching_bridge(self):
         url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
@@ -1353,6 +1404,34 @@ class TestLaunchViews(TestCase):
         response = self.client.get(url, {"iss": "https://idp.example.com"})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, "/accounts/profile/")
+
+    def test_idp_launch_rechecks_authenticated_user_on_form_post(self):
+        user = get_user_model()._default_manager.create_user(username="strict_cookie")
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        app = reverse("social:app_launch", kwargs={"backend": "mock-oidc"})
+        for target, expected in (("/portal", "/portal"), (app, "/accounts/profile/")):
+            with self.subTest(target=target):
+                self.client.logout()
+                response = self.client.get(
+                    url,
+                    {"iss": "https://idp.example.com", "target_link_uri": target},
+                    headers={"sec-fetch-site": "cross-site"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.context["params"]["idp_launch"], "1")
+                self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+                with mock.patch("social_django.views.do_auth", return_value=HttpResponse()) as do_auth:
+                    response = self.client.post(response.context["action_url"], response.context["params"])
+                do_auth.assert_not_called()
+                self.assertEqual(response["Location"], expected)
+
+    def test_idp_launch_marker_does_not_change_anonymous_begin(self):
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        response = self.client.get(url, {"iss": "https://idp.example.com"})
+        with mock.patch("social_django.views.do_auth", return_value=HttpResponse()) as do_auth:
+            response = self.client.post(response.context["action_url"], response.context["params"])
+        self.assertEqual(response.status_code, 200)
+        do_auth.assert_called_once()
 
     def test_app_launch_success(self):
         url = reverse("social:app_launch", kwargs={"backend": "mock-oidc"})
@@ -1473,6 +1552,7 @@ class TestLaunchViews(TestCase):
             "iss",
             "next",
             "csrfmiddlewaretoken",
+            "idp_launch",
         ],
     )
     def test_app_launch_forwards_configured_params(self):
@@ -1486,6 +1566,7 @@ class TestLaunchViews(TestCase):
                 "iss": "https://idp.example.com",
                 "next": "https://evil.example/phishing",
                 "csrfmiddlewaretoken": "attacker_token",
+                "idp_launch": "1",
             },
             headers={"sec-fetch-site": "same-origin"},
         )
@@ -1500,6 +1581,7 @@ class TestLaunchViews(TestCase):
         self.assertNotContains(response, "attacker_value")
         self.assertNotContains(response, "attacker_token")
         self.assertNotContains(response, "evil.example")
+        self.assertNotContains(response, 'name="idp_launch"')
 
         # Requested issuers are still validated
         response = self.client.get(
