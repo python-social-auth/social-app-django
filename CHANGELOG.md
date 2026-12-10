@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   Redirects for signed-in users cannot lead to another launch bridge.
   The `idp_launch` marker is reserved and cannot be forwarded from an app launch
   query string even if named in `SOCIAL_AUTH_APP_LAUNCH_FORWARDED_PARAMS`.
+- Reject user creation when saving the new user would overwrite an existing
+  user that has the same primary key, such as a username or email address.
 - Refuse to update a primary key of the user model from provider data. With a
   natural primary key, such as `username`, that is not listed in
   `SOCIAL_AUTH_PROTECTED_USER_FIELDS`, a provider account whose profile name
