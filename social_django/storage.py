@@ -9,15 +9,28 @@ import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import UTC, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as datetime_time
+from decimal import Decimal
 from time import time as _time
 from typing import TYPE_CHECKING, cast
+from uuid import UUID
 
 from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist
 from django.db import DatabaseError, router, transaction
 from django.db.backends.utils import names_digest
-from django.db.models import BigIntegerField, CharField, F, Field, ImageField, Q, UniqueConstraint
+from django.db.models import (
+    BigIntegerField,
+    CharField,
+    F,
+    Field,
+    ImageField,
+    IntegerChoices,
+    Q,
+    TextChoices,
+    UniqueConstraint,
+)
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
 from django.db.models.signals import post_save, pre_save
@@ -45,33 +58,89 @@ _ORIGINAL_USER_FIELDS: ContextVar[tuple[int, dict[str, object]] | None] = Contex
     "social_django_original_user_fields", default=None
 )
 _UNSNAPSHOTTABLE = object()
+_IMMUTABLE_SELF_SNAPSHOT_TYPES = frozenset((
+    type(None),
+    bool,
+    int,
+    float,
+    complex,
+    str,
+    bytes,
+    Decimal,
+    date,
+    datetime,
+    datetime_time,
+    timedelta,
+    UUID,
+))
 
 
 def _snapshot_user_value(value: object) -> object:
+    # Django's scalar choices deepcopy to the same Enum member. Their stored
+    # values are immutable scalars and compare with the original member.
+    if isinstance(value, (TextChoices, IntegerChoices)):
+        return value.value
     # PostgreSQL returns BinaryField values as memoryview, which deepcopy
     # cannot pickle. A bytes snapshot also detects changes to a writable view.
     if isinstance(value, memoryview):
         return value.tobytes()
     try:
-        return deepcopy(value)
-    except (AttributeError, TypeError, ValueError):
+        snapshot = deepcopy(value)
+        # Deepcopy returns the same object for immutable scalars, including
+        # NaN, whose equality is non-reflexive. A custom mutable object that
+        # returns itself cannot provide a reliable before/after snapshot.
+        if snapshot is value:
+            if type(value) not in _IMMUTABLE_SELF_SNAPSHOT_TYPES:
+                return _UNSNAPSHOTTABLE
+        elif not bool(snapshot == value):
+            return _UNSNAPSHOTTABLE
+    except Exception:  # ruff: ignore[blind-except]
         # A normal field update needs no snapshot. Property transfer must
         # fail closed if an arbitrary custom field cannot be compared safely.
         return _UNSNAPSHOTTABLE
+    return snapshot
+
+
+def _changed_snapshotted_user_fields(user: Model, original: dict[str, object]) -> set[str]:
+    changed = set()
+    for field in user._meta.concrete_fields:
+        name = field.attname
+        if name not in user.__dict__:
+            continue
+        current = user.__dict__[name]
+        before = original[name]
+        # An unchanged immutable NaN compares unequal even to itself.
+        if current is before:
+            continue
+        try:
+            differs = not bool(before == current)
+        except Exception as exc:
+            raise AuthConfigurationError(
+                None,
+                "A mapped user property requires comparable model fields",
+                code="invalid_setting",
+                parameter="USER_FIELD_MAPPING",
+                stage="pipeline",
+            ) from exc
+        if differs:
+            changed.add(name)
+    return changed
 
 
 @contextmanager
-def preserve_user_primary_key(user):
+def preserve_user_primary_key(user, *, snapshot_fields: bool = True):
     """Keep persisted field values while core applies provider profile fields."""
     token = _ORIGINAL_USER_PK.set((id(user), user.pk))
     try:
-        fields = {
-            # Resolve deferred fields before the provider assignment. A setter
-            # may read one without changing it, which is not a field mutation.
-            field.attname: _snapshot_user_value(getattr(user, field.attname))
-            for field in user._meta.concrete_fields
-        }
-        fields_token = _ORIGINAL_USER_FIELDS.set((id(user), fields))
+        fields = None
+        if snapshot_fields:
+            fields = {
+                # Resolve deferred fields before a property assignment. Its
+                # setter may read one without changing it.
+                field.attname: _snapshot_user_value(getattr(user, field.attname))
+                for field in user._meta.concrete_fields
+            }
+        fields_token = _ORIGINAL_USER_FIELDS.set((id(user), fields) if fields is not None else None)
         try:
             yield
         finally:
@@ -86,7 +155,6 @@ REJECT_ADOPTED_ASSOCIATION: ContextVar[bool] = ContextVar("reject_adopted_associ
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from datetime import datetime
     from typing import ClassVar
 
     from django.core.exceptions import ObjectDoesNotExist
@@ -254,11 +322,7 @@ class DjangoUserMixin(UserMixin):
                         parameter="USER_FIELD_MAPPING",
                         stage="pipeline",
                     ) from exc
-        changed = {
-            field.attname
-            for field in user._meta.concrete_fields
-            if field.attname in user.__dict__ and user.__dict__[field.attname] != original[1][field.attname]
-        }
+        changed = _changed_snapshotted_user_fields(user, original[1])
         model = user._meta.model
         manager = model._base_manager
         using = router.db_for_write(model, instance=user)

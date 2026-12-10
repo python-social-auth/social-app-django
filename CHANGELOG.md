@@ -18,7 +18,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   current row. Direct calls that bypass that pipeline cannot safely identify
   those changes and raise a configuration error. A custom field value that
   cannot be copied likewise prevents safe property transfer, while binary
-  field values remain supported.
+  field values remain supported. Routine profile updates do not load or copy
+  unrelated deferred user fields. Property transfer rejects custom field
+  values without stable equality instead of treating them as changed and
+  overwriting a concurrent update. Immutable NaN values and Django scalar
+  choices remain supported; custom values that return themselves when copied
+  or raise during comparison fail closed.
 - Recheck authentication when the marked IdP launch form reaches `social:begin`.
   Under `SameSite=Strict`, this POST can carry a session cookie absent from the
   cross-site GET. Custom launch templates must render every `fields` entry.

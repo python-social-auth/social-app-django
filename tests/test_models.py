@@ -3,6 +3,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import Context
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest import mock, skipUnless
@@ -188,6 +189,15 @@ class TestUserSocialAuth(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.email, "deferred@example.com")
 
+    def test_user_details_without_property_does_not_load_deferred_fields(self):
+        user = self.user_model._default_manager.defer("email").get(pk=self.user.pk)
+        with self.assertNumQueries(1):
+            django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+
+        self.assertIn("email", user.get_deferred_fields())
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "Updated")
+
     @isolate_apps()
     def test_changed_fields_preserves_auto_now(self):
         class Profile(models.Model):
@@ -315,6 +325,149 @@ class TestUserSocialAuth(TestCase):
         self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
         self.user.refresh_from_db()
         self.assertEqual(self.user.first_name, "")
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_rejects_identity_only_field_value(self):
+        class IdentityOnly:
+            pass
+
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            user.email = IdentityOnly()
+            with self.assertRaises(AuthConfigurationError) as caught:
+                django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+
+        self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "")
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_rejects_self_copying_mutable_field(self):
+        class SelfCopying:
+            def __deepcopy__(self, _memo):
+                return self
+
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            user.email = SelfCopying()
+            with self.assertRaises(AuthConfigurationError) as caught:
+                django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+
+        self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "")
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_rejects_field_equality_error(self):
+        class FailingEquality:
+            __hash__ = None
+
+            def __eq__(self, _other):
+                raise RuntimeError
+
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            user.email = FailingEquality()
+            with self.assertRaises(AuthConfigurationError) as caught:
+                django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+
+        self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "")
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_rejects_changed_field_comparison_error(self):
+        class FailingComparison:
+            pass
+
+        class InitiallyComparable:
+            __hash__ = None
+
+            def __eq__(self, other):
+                if isinstance(other, FailingComparison):
+                    raise RuntimeError  # ruff: ignore[type-check-without-type-error]
+                return isinstance(other, InitiallyComparable)
+
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+            user.email = FailingComparison()
+
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            user.email = InitiallyComparable()
+            with self.assertRaises(AuthConfigurationError) as caught:
+                django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+
+        self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "")
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_uses_snapshot_equality_for_unchanged_field(self):
+        class InconsistentComparisons:
+            __hash__ = None
+
+            def __init__(self, value):
+                self.value = value
+
+            def __eq__(self, other):
+                return isinstance(other, InconsistentComparisons) and self.value == other.value
+
+            def __ne__(self, _other):
+                return True
+
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            user.email = InconsistentComparisons("unchanged")
+            self.user_model._default_manager.filter(pk=user.pk).update(email="concurrent@example.com")
+            django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+
+        self.user.refresh_from_db()
+        self.assertEqual((self.user.first_name, self.user.email), ("Updated", "concurrent@example.com"))
+
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
+    def test_mapped_property_preserves_field_evicted_from_user_cache(self):
+        def display_name(user):
+            return user.first_name
+
+        def set_display_name(user, value):
+            user.first_name = value
+            del user.__dict__["last_name"]
+
+        self.user_model._default_manager.filter(pk=self.user.pk).update(last_name="Existing")
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            django_user_details(DjangoStrategy(DjangoStorage), {"first_name": "Updated"}, None, user)
+
+        self.user.refresh_from_db()
+        self.assertEqual((self.user.first_name, self.user.last_name), ("Updated", "Existing"))
 
     def test_changed_fields_skips_plain_attributes(self):
         user = self.user_model._default_manager.get(pk=self.user.pk)
@@ -940,6 +1093,78 @@ class TestCustomAssociationStorage(TransactionTestCase):
 
 
 class TestPrimaryKeyUserDetails(TransactionTestCase):
+    @isolate_apps()
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"name": "display_name"})
+    def test_mapped_property_preserves_unchanged_nan_fields(self):
+        class NumericProfile(models.Model):
+            name = models.CharField(max_length=50)
+            score = models.FloatField()
+            amount = models.DecimalField(max_digits=5, decimal_places=2)
+
+            class Meta:
+                app_label = "tests"
+
+            @property
+            def display_name(self):
+                return self.name
+
+            @display_name.setter
+            def display_name(self, value):
+                self.name = value
+
+        with connection.schema_editor() as editor:
+            editor.create_model(NumericProfile)
+        try:
+            profile = NumericProfile.objects.create(name="Before", score=1.0, amount=Decimal("1.00"))
+            loaded = NumericProfile.objects.get(pk=profile.pk)
+            loaded.score = float("nan")
+            loaded.amount = Decimal("NaN")
+            django_user_details(DjangoStrategy(DjangoStorage), {"name": "After"}, None, loaded)
+            profile.refresh_from_db()
+            self.assertEqual((profile.name, profile.score, profile.amount), ("After", 1.0, Decimal("1.00")))
+        finally:
+            with connection.schema_editor() as editor:
+                editor.delete_model(NumericProfile)
+
+    @isolate_apps()
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"name": "display_name"})
+    def test_mapped_property_accepts_django_scalar_choices(self):
+        class Status(models.TextChoices):
+            ACTIVE = "active"
+
+        class Level(models.IntegerChoices):
+            ONE = 1
+
+        class ChoiceProfile(models.Model):
+            name = models.CharField(max_length=50)
+            status = models.CharField(max_length=8, choices=Status.choices)
+            level = models.IntegerField(choices=Level.choices)
+
+            class Meta:
+                app_label = "tests"
+
+            @property
+            def display_name(self):
+                return self.name
+
+            @display_name.setter
+            def display_name(self, value):
+                self.name = value
+
+        with connection.schema_editor() as editor:
+            editor.create_model(ChoiceProfile)
+        try:
+            profile = ChoiceProfile.objects.create(name="Before", status=Status.ACTIVE, level=Level.ONE)
+            loaded = ChoiceProfile.objects.get(pk=profile.pk)
+            loaded.status = Status.ACTIVE
+            loaded.level = Level.ONE
+            django_user_details(DjangoStrategy(DjangoStorage), {"name": "After"}, None, loaded)
+            profile.refresh_from_db()
+            self.assertEqual((profile.name, profile.status, profile.level), ("After", "active", 1))
+        finally:
+            with connection.schema_editor() as editor:
+                editor.delete_model(ChoiceProfile)
+
     @isolate_apps()
     @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"name": "display_name"})
     def test_mapped_property_with_binary_memoryview(self):
