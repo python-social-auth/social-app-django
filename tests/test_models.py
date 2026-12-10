@@ -269,9 +269,7 @@ class TestUserSocialAuth(TestCase):
                 app_label = "tests"
 
         class CustomStorage(storage.DjangoUserMixin):
-            @classmethod
-            def changed(cls, user):
-                user.save()
+            changed = mock.Mock()
 
         for model, names in (
             (self.user_model, ("pk", "id")),
@@ -292,6 +290,7 @@ class TestUserSocialAuth(TestCase):
                         self.assertEqual(caught.exception.parameter, "PROTECTED_USER_FIELDS")
                         self.assertEqual(caught.exception.stage, "pipeline")
                         save.assert_not_called()
+                        CustomStorage.changed.assert_not_called()
 
     @isolate_apps()
     def test_changed_fields_saves_image_dimensions(self):
@@ -796,6 +795,11 @@ class TestCustomAssociationStorage(TransactionTestCase):
 
 
 class TestPrimaryKeyUserDetails(TransactionTestCase):
+    def test_django_detail_step_accepts_absent_user(self):
+        # A first-time sign-in reaches this step without a selected local user.
+        strategy = DjangoStrategy(DjangoStorage)
+        self.assertIsNone(django_user_details(strategy, {"first_name": "New"}, None, None))
+
     @isolate_apps()
     @override_settings(SOCIAL_AUTH_NO_DEFAULT_PROTECTED_USER_FIELDS=True)
     def test_user_details_does_not_save_under_another_primary_key(self):
