@@ -58,6 +58,7 @@ _ORIGINAL_USER_FIELDS: ContextVar[tuple[int, dict[str, object]] | None] = Contex
     "social_django_original_user_fields", default=None
 )
 _UNSNAPSHOTTABLE = object()
+_BUILTIN_CONTAINER_TYPES = frozenset((tuple, list, dict, set, frozenset))
 _IMMUTABLE_SELF_SNAPSHOT_TYPES = frozenset((
     type(None),
     bool,
@@ -75,22 +76,69 @@ _IMMUTABLE_SELF_SNAPSHOT_TYPES = frozenset((
 ))
 
 
-def _snapshot_user_value(value: object) -> object:
+def _is_safe_self_snapshot(value: object) -> bool:
+    return type(value) in _IMMUTABLE_SELF_SNAPSHOT_TYPES or isinstance(value, (TextChoices, IntegerChoices))
+
+
+def _snapshot_builtin_container(value: list | tuple | dict | set | frozenset, active: set[int]) -> object:
+    # Deepcopy can make a new container while sharing a self-copying member.
+    # Validate each member before comparing the reconstructed container.
+    snapshot: object
+    if type(value) is dict:
+        items = [(_snapshot_user_value(key, active), _snapshot_user_value(item, active)) for key, item in value.items()]
+        if any(key is _UNSNAPSHOTTABLE or item is _UNSNAPSHOTTABLE for key, item in items):
+            return _UNSNAPSHOTTABLE
+        try:
+            snapshot = dict(items)
+        except Exception:  # ruff: ignore[blind-except]
+            return _UNSNAPSHOTTABLE
+    else:
+        members = [_snapshot_user_value(item, active) for item in value]
+        if any(item is _UNSNAPSHOTTABLE for item in members):
+            return _UNSNAPSHOTTABLE
+        try:
+            snapshot = {list: list, tuple: tuple, set: set, frozenset: frozenset}[type(value)](members)
+        except Exception:  # ruff: ignore[blind-except]
+            return _UNSNAPSHOTTABLE
+    try:
+        return snapshot if bool(snapshot == value) else _UNSNAPSHOTTABLE
+    except Exception:  # ruff: ignore[blind-except]
+        return _UNSNAPSHOTTABLE
+
+
+def _snapshot_builtin_with_cycle_guard(value: list | tuple | dict | set | frozenset, active: set[int] | None) -> object:
+    if active is None:
+        active = set()
+    if id(value) in active:
+        return _UNSNAPSHOTTABLE
+    active.add(id(value))
+    try:
+        return _snapshot_builtin_container(value, active)
+    except RecursionError:
+        # A deeply nested acyclic value is still unsafe to snapshot.
+        return _UNSNAPSHOTTABLE
+    finally:
+        active.remove(id(value))
+
+
+def _snapshot_user_value(value: object, active: set[int] | None = None) -> object:
+    if type(value) in _BUILTIN_CONTAINER_TYPES:
+        return _snapshot_builtin_with_cycle_guard(cast("list | tuple | dict | set | frozenset", value), active)
     # Django's scalar choices deepcopy to the same Enum member. Their stored
     # values are immutable scalars and compare with the original member.
     if isinstance(value, (TextChoices, IntegerChoices)):
-        return value.value
+        value = value.value
     # PostgreSQL returns BinaryField values as memoryview, which deepcopy
     # cannot pickle. A bytes snapshot also detects changes to a writable view.
-    if isinstance(value, memoryview):
-        return value.tobytes()
+    elif isinstance(value, memoryview):
+        value = value.tobytes()
     try:
         snapshot = deepcopy(value)
         # Deepcopy returns the same object for immutable scalars, including
         # NaN, whose equality is non-reflexive. A custom mutable object that
         # returns itself cannot provide a reliable before/after snapshot.
         if snapshot is value:
-            if type(value) not in _IMMUTABLE_SELF_SNAPSHOT_TYPES:
+            if not _is_safe_self_snapshot(value):
                 return _UNSNAPSHOTTABLE
         elif not bool(snapshot == value):
             return _UNSNAPSHOTTABLE
