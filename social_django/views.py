@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urljoin, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import REDIRECT_FIELD_NAME, login
@@ -9,7 +11,7 @@ from django.contrib.auth.decorators import login_not_required, login_required
 from django.core.exceptions import BadRequest
 from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import render, resolve_url
-from django.urls import reverse
+from django.urls import Resolver404, get_script_prefix, resolve, reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.clickjacking import xframe_options_deny
 from django.views.decorators.csrf import csrf_exempt, csrf_protect
@@ -111,6 +113,10 @@ def idp_launch(request, backend):
         "idp_launch",
         backend=backend_obj,
     )
+
+    if safe_target_link_uri and _leads_to_launch_bridge(request, backend, safe_target_link_uri):
+        social_logger.warning("idp_launch: discarded launch bridge target_link_uri")
+        safe_target_link_uri = None
 
     # Layer 4: Authenticated session bypass — Skip authentication roundtrip if session is already authenticated
     user = getattr(request, "user", None)
@@ -251,6 +257,32 @@ def app_launch(request, backend):
 
     # Layer 3: Framing protection — Enforce CSP frame-ancestors 'none' (X-Frame-Options: DENY applied via decorator)
     return apply_framing_protection(response)
+
+
+def _leads_to_launch_bridge(request, backend, url):
+    """Whether a post-login redirect reaches either launch bridge."""
+    complete_url = request.build_absolute_uri(reverse(f"{NAMESPACE}:complete", args=[backend]))
+    # Browsers resolve encoded dot segments before navigation. Avoid an
+    # additional normpath pass: it would miss root-relative //%2e%2e paths.
+    browser_url = re.sub(r"%2e", ".", url, flags=re.IGNORECASE)
+    resolved_url = urlsplit(urljoin(complete_url, browser_url))
+    local_url = urlsplit(complete_url)
+    # Allowed redirect hosts can serve another application with the same path.
+    if (resolved_url.scheme, resolved_url.netloc) != (local_url.scheme, local_url.netloc):
+        return False
+    path = unquote(resolved_url.path)
+    script_prefix = get_script_prefix()
+    if not path.startswith(script_prefix):
+        return False
+    path = "/" + path[len(script_prefix) :]
+    for candidate in (path, f"{path}/"):
+        try:
+            match = resolve(candidate)
+        except Resolver404:
+            continue
+        if match.func in (idp_launch, app_launch):
+            return True
+    return False
 
 
 def _discard_session_partial_of_other_user(request):

@@ -13,8 +13,8 @@ from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.http import HttpRequest, HttpResponse
 from django.middleware.csrf import get_token
-from django.test import Client, TestCase, override_settings
-from django.urls import include, path, reverse
+from django.test import Client, RequestFactory, TestCase, override_settings
+from django.urls import get_script_prefix, include, path, reverse, set_script_prefix
 from django.utils import timezone
 from social_core.backends.open_id_connect import OpenIdConnectAuth
 from social_core.pipeline.partial import partial
@@ -1264,6 +1264,65 @@ class TestLaunchViews(TestCase):
             )
             self.assertEqual(response.status_code, 200)
             self.assertIn('name="next" value="https://frontend.example.com/welcome"', response.content.decode())
+
+    def test_idp_launch_does_not_save_launch_bridge_as_post_login_target(self):
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        app = reverse("social:app_launch", kwargs={"backend": "facebook"})
+        for target in (
+            app,
+            app.rstrip("/"),
+            f"/dashboard/..{app}",
+            f"/dashboard/%2e%2e{app}",
+            "/app-launch/facebook//%2e%2e",
+            url,
+        ):
+            with self.subTest(target=target):
+                response = self.client.get(
+                    url,
+                    {"iss": "https://idp.example.com", "target_link_uri": target},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn("next", response.context["params"])
+
+        response = self.client.get(
+            url,
+            {"iss": "https://idp.example.com", "target_link_uri": "/dashboard"},
+        )
+        self.assertEqual(response.context["params"]["next"], "/dashboard")
+
+    def test_authenticated_idp_launch_does_not_redirect_to_launch_bridge(self):
+        user = get_user_model()._default_manager.create_user(username="launch_target_user")
+        self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        target = reverse("social:app_launch", kwargs={"backend": "facebook"})
+        response = self.client.get(url, {"iss": "https://idp.example.com", "target_link_uri": target})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], settings.LOGIN_REDIRECT_URL)
+
+    @override_settings(SOCIAL_AUTH_ALLOWED_REDIRECT_HOSTS=["frontend.example.com"])
+    def test_idp_launch_keeps_external_frontend_path_matching_bridge(self):
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        target = "https://frontend.example.com/app-launch/facebook/"
+        parameters = {"iss": "https://idp.example.com", "target_link_uri": target}
+
+        response = self.client.get(url, parameters)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["params"]["next"], target)
+
+        user = get_user_model()._default_manager.create_user(username="frontend_target_user")
+        self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+        response = self.client.get(url, parameters)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], target)
+
+    def test_idp_launch_preserves_path_outside_script_prefix(self):
+        original_prefix = get_script_prefix()
+        try:
+            set_script_prefix("/auth/")
+            request = RequestFactory().get("/auth/idp-launch/mock-oidc/")
+            self.assertFalse(views._leads_to_launch_bridge(request, "mock-oidc", "/app-launch/facebook/"))
+        finally:
+            set_script_prefix(original_prefix)
 
     def test_idp_launch_fetch_metadata_iframe_fallback(self):
         url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})

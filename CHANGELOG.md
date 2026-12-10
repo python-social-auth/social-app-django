@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   local name was suffixed. Such logins now fail with
   `AuthConfigurationError` until the field is protected. The Django pipeline
   also rejects mapped properties whose setters change the user's primary key.
+- Discard IdP launch targets that lead to either launch bridge before saving a
+  post-login redirect. This prevents a cross-site IdP launch from acquiring a
+  same-origin app launch after an intervening form sign-in.
 - Compare provider names exactly in the identifier-key migrations 0020 and 0021.
   On databases with case-insensitive comparisons, such as the MySQL and MariaDB
   defaults, a custom provider whose name differs from a built-in one only in
