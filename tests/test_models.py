@@ -202,24 +202,71 @@ class TestUserSocialAuth(TestCase):
 
     @isolate_apps()
     def test_changed_fields_falls_back_for_property(self):
-        class Profile(models.Model):
-            first_name = models.CharField(max_length=50)
+        def display_name(user):
+            return user.first_name
 
-            class Meta:
-                app_label = "tests"
+        def set_display_name(user, value):
+            user.first_name = value
 
-            @property
-            def display_name(self):
-                return self.first_name
+        with mock.patch.object(self.user_model, "display_name", property(display_name, set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            user.display_name = "Updated"
+            self.user_model._default_manager.filter(pk=user.pk).update(is_active=False, is_staff=True)
 
-            @display_name.setter
-            def display_name(self, value):
-                self.first_name = value
+            UserSocialAuth.changed_fields(user, {"display_name"})
 
-        profile = Profile(first_name="after")
-        with mock.patch.object(profile, "save") as save:
-            UserSocialAuth.changed_fields(profile, {"display_name"})
-        save.assert_called_once_with()
+            self.user.refresh_from_db()
+            self.assertEqual(self.user.first_name, "Updated")
+            self.assertFalse(self.user.is_active)
+            self.assertTrue(self.user.is_staff)
+            self.assertFalse(user.is_active)
+
+    def test_changed_fields_skips_plain_attributes(self):
+        user = self.user_model._default_manager.get(pk=self.user.pk)
+        user.fullname = "Only in memory"
+        self.user_model._default_manager.filter(pk=user.pk).update(is_active=False)
+
+        UserSocialAuth.changed_fields(user, {"fullname"})
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+        user.first_name = "Updated"
+        UserSocialAuth.changed_fields(user, {"fullname", "first_name"})
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "Updated")
+        self.assertFalse(self.user.is_active)
+
+    def test_changed_fields_rejects_write_only_property(self):
+        def set_display_name(user, value):
+            user.first_name = value
+
+        with mock.patch.object(self.user_model, "display_name", property(fset=set_display_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            user.display_name = "Updated"
+            self.user_model._default_manager.filter(pk=user.pk).update(is_active=False)
+
+            with self.assertRaises(AuthConfigurationError) as caught:
+                UserSocialAuth.changed_fields(user, {"display_name"})
+
+            self.assertEqual(caught.exception.parameter, "USER_FIELD_MAPPING")
+            self.user.refresh_from_db()
+            self.assertFalse(self.user.is_active)
+            self.assertEqual(self.user.first_name, "")
+
+    def test_changed_fields_rejects_primary_key_change_by_property(self):
+        def key_name(user):
+            return str(user.pk + 1)
+
+        def set_key_name(user, value):
+            user.pk = int(value)
+
+        with mock.patch.object(self.user_model, "key_name", property(key_name, set_key_name), create=True):
+            user = self.user_model._default_manager.get(pk=self.user.pk)
+            with self.assertRaises(AuthConfigurationError) as caught:
+                UserSocialAuth.changed_fields(user, {"key_name"})
+
+            self.assertEqual(caught.exception.parameter, "PROTECTED_USER_FIELDS")
+            self.assertEqual(self.user_model._default_manager.filter(pk=self.user.pk).count(), 1)
 
     def test_changed_fields_calls_custom_changed_hook(self):
         called = []

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Security
 
+- Preserve concurrent account changes when provider profile data updates a
+  property-backed user field. Plain attributes, including removed inherited
+  name fields, no longer trigger a full-row save. A write-only mapped property
+  now fails with a configuration error because its value cannot be transferred
+  safely to a fresh user row.
 - Refuse to update a primary key of the user model from provider data. With a
   natural primary key, such as `username`, that is not listed in
   `SOCIAL_AUTH_PROTECTED_USER_FIELDS`, a provider account whose profile name

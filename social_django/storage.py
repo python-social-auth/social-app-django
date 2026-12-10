@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -163,10 +164,19 @@ class DjangoUserMixin(UserMixin):
             if not field.primary_key
             for name in (field.name, field.attname)
         }
+        # A plain attribute assigned by the pipeline is not stored by Django.
+        # In particular, user models may remove inherited name fields with
+        # ``first_name = None`` while still accepting the assignment.
+        model = user._meta.model
+        fields = {
+            name
+            for name in fields
+            if name in concrete or inspect.isdatadescriptor(inspect.getattr_static(model, name, None))
+        }
+        if not fields:
+            return
         if not fields <= concrete.keys():
-            # Properties can update arbitrary model fields; preserve the
-            # existing storage contract when the assigned field is not known.
-            cls.changed(user)
+            cls._changed_property_fields(user, fields)
             return
         update_fields = {concrete[name].name for name in fields}
         for name in fields:
@@ -176,6 +186,40 @@ class DjangoUserMixin(UserMixin):
                 update_fields.update(name for name in dimensions if name)
         update_fields.update(field.name for field in user._meta.concrete_fields if getattr(field, "auto_now", False))
         user.save(update_fields=update_fields)
+
+    @classmethod
+    def _changed_property_fields(cls, user, fields: set[str]) -> None:
+        # A property or virtual field may update arbitrary columns. Apply
+        # it to a current locked row so saving cannot restore unrelated
+        # account changes made after this user instance was loaded.
+        model = user._meta.model
+        manager = model._base_manager
+        using = router.db_for_write(model, instance=user)
+        with transaction.atomic(using=using):
+            fresh = manager.using(using).select_for_update().get(pk=user.pk)
+            original_pk = fresh.pk
+            for name in fields:
+                try:
+                    value = getattr(user, name)
+                except AttributeError as exc:
+                    raise AuthConfigurationError(
+                        None,
+                        "A mapped user property must be readable",
+                        code="invalid_setting",
+                        parameter="USER_FIELD_MAPPING",
+                        stage="pipeline",
+                    ) from exc
+                setattr(fresh, name, value)
+                if fresh.pk != original_pk:
+                    raise AuthConfigurationError(
+                        None,
+                        "The primary key of a user cannot be updated",
+                        code="invalid_setting",
+                        parameter="PROTECTED_USER_FIELDS",
+                        stage="pipeline",
+                    )
+            cls.changed(fresh)
+        user.refresh_from_db(using=using)
 
     def set_extra_data(self, extra_data=None):
         if not super().set_extra_data(extra_data):
