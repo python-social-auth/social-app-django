@@ -2,10 +2,11 @@ from importlib import import_module
 from io import StringIO
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import ANY, Mock, call, patch
+from unittest import skipUnless
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 from django.core.management import call_command
-from django.db import connection, connections
+from django.db import connection, connections, models
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
@@ -195,16 +196,87 @@ class IdentifierKeyMigrationTests(TransactionTestCase):
             executor = MigrationExecutor(connection)
             executor.migrate(executor.loader.graph.leaf_nodes())
 
-    def test_database_alias_and_set_based_updates(self):
+    @skipUnless(connection.vendor == "sqlite", "NOCASE stands in for a case-insensitive MySQL/MariaDB collation")
+    @override_settings(
+        AUTHENTICATION_BACKENDS=("social_core.backends.twitch.TwitchOpenIdConnect",),
+        SOCIAL_AUTH_OLD_ID_KEYS={"GitLab": "username", "Trello": None},
+    )
+    def test_backfill_and_repair_compare_provider_exactly(self):
+        old_target = [("social_django", "0019_oidc_nonce_lifetime")]
+        executor = MigrationExecutor(connection)
+        executor.migrate(old_target)
+        apps = executor.loader.project_state(old_target).apps
+        social_auth = apps.get_model("social_django", "UserSocialAuth")
+        exact = social_auth._meta.get_field("provider")
+        nocase = models.CharField(max_length=exact.max_length, db_collation="NOCASE")
+        nocase.set_attributes_from_name("provider")
+        with connection.schema_editor() as schema_editor:
+            schema_editor.alter_field(social_auth, exact, nocase)
+        try:
+            user = apps.get_model("auth", "User").objects.create(username="migration")
+            original = (
+                ("gitlab", "1", "", "id"),
+                ("gitlab", "2", "", "id"),
+                ("gitlab", "3", "", "id"),
+                ("GitLab", "1042", "", "username"),
+                ("GITLAB", "4", "", ""),
+                ("trello", "old-name", "", "username"),
+                ("Trello", "other-name", "", ""),
+                ("twitch", "5", "", "sub"),
+                ("Twitch", "6", "id", "id"),
+            )
+            for provider, uid, key, _ in original:
+                social_auth.objects.create(user=user, provider=provider, uid=uid, id_key=key)
+            # The database alone cannot tell the spellings apart.
+            self.assertEqual(social_auth.objects.filter(provider="gitlab").count(), 5)
+            migration = import_module("social_django.migrations.0020_backfill_id_keys")
+            with patch.object(migration, "BATCH_SIZE", 2):
+                MigrationExecutor(connection).migrate([("social_django", "0021_repair_twitch_id_keys")])
+            for provider, uid, _, expected in original:
+                with self.subTest(provider=provider, uid=uid):
+                    self.assertEqual(social_auth.objects.get(uid=uid).id_key, expected)
+        finally:
+            social_auth.objects.all().delete()
+            with connection.schema_editor() as schema_editor:
+                schema_editor.alter_field(social_auth, nocase, exact)
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes())
+
+    def test_database_alias_and_exact_provider_updates(self):
         migration = import_module("social_django.migrations.0020_backfill_id_keys")
         apps = Mock()
         model = apps.get_model.return_value
         model._meta.get_field.side_effect = lambda name: SimpleNamespace(max_length=32 if name == "provider" else 255)
-        with override_settings(SOCIAL_AUTH_OLD_ID_KEYS={}), patch.object(migration, "OLD_ID_KEYS", {"github": "id"}):
+        manager = model.objects.using.return_value
+        rows = manager.filter.return_value = MagicMock()
+        rows.filter.return_value = rows
+        rows.order_by.return_value = rows
+        rows.values_list.return_value.__getitem__.side_effect = [
+            [(1, "github"), (2, "GitHub")],
+            [(3, "github"), (4, "github")],
+            [],
+        ]
+        with (
+            override_settings(SOCIAL_AUTH_OLD_ID_KEYS={}),
+            patch.object(migration, "OLD_ID_KEYS", {"github": "id"}),
+            patch.object(migration, "BATCH_SIZE", 2),
+        ):
             migration.backfill_id_keys(apps, SimpleNamespace(connection=SimpleNamespace(alias="other")))
         model.objects.using.assert_called_once_with("other")
-        model.objects.using.return_value.filter.assert_called_once_with(provider="github", id_key="")
-        model.objects.using.return_value.filter.return_value.update.assert_called_once_with(id_key="id")
+        self.assertEqual(rows.values_list.call_count, 3)
+        rows.filter.assert_has_calls([call(pk__gt=2), call(pk__gt=4)])
+        # Only rows whose stored provider is spelled identically are updated, in batches.
+        self.assertEqual(
+            manager.filter.call_args_list,
+            [
+                call(provider="github", id_key=""),
+                call(pk__in=[1], id_key=""),
+                call(provider="github", id_key=""),
+                call(pk__in=[3, 4], id_key=""),
+                call(provider="github", id_key=""),
+            ],
+        )
+        self.assertEqual(rows.update.call_args_list, [call(id_key="id")] * 2)
 
     def test_invalid_settings_fail_before_updates(self):
         migration = import_module("social_django.migrations.0020_backfill_id_keys")
@@ -336,11 +408,25 @@ class TwitchIdentifierKeyMigrationTests(TransactionTestCase):
                 apps = Mock()
                 model = apps.get_model.return_value
                 model._meta.get_field.return_value.max_length = 255
+                manager = model.objects.using.return_value
+                rows = manager.filter.return_value = MagicMock()
+                rows.filter.return_value = rows
+                rows.order_by.return_value = rows
+                rows.values_list.return_value.__getitem__.side_effect = [[(1, "twitch"), (2, "Twitch")], []]
                 migration.repair_twitch_id_keys(apps, SimpleNamespace(connection=SimpleNamespace(alias="other")))
                 if repair:
                     model.objects.using.assert_called_once_with("other")
-                    model.objects.using.return_value.filter.assert_called_once_with(provider="twitch", id_key="id")
-                    model.objects.using.return_value.filter.return_value.update.assert_called_once_with(id_key="sub")
+                    self.assertEqual(rows.values_list.call_count, 2)
+                    rows.filter.assert_called_once_with(pk__gt=2)
+                    self.assertEqual(
+                        manager.filter.call_args_list,
+                        [
+                            call(provider="twitch", id_key="id"),
+                            call(pk__in=[1], id_key="id"),
+                            call(provider="twitch", id_key="id"),
+                        ],
+                    )
+                    rows.update.assert_called_once_with(id_key="sub")
                 else:
                     model.objects.using.assert_not_called()
 
