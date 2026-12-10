@@ -1,6 +1,7 @@
 import runpy
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from threading import Thread
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest import mock, skipUnless
@@ -869,6 +870,114 @@ class TestPrimaryKeyUserDetails(TransactionTestCase):
         finally:
             with connection.schema_editor() as editor:
                 editor.delete_model(NaturalKeyUser)
+
+
+class TestPrimaryKeyIdentifierUserCreation(TransactionTestCase):
+    def test_concurrent_save_signal_does_not_enter_creation_tracking(self):
+        user_model = get_user_model()
+        manager = user_model._default_manager
+        original_create = manager.create_user
+        errors: list[KeyError] = []
+
+        def create_with_interleaved_signal(*args, **kwargs):
+            user = original_create(*args, **kwargs)
+
+            def other_thread():
+                try:
+                    # A save begun before our receiver was connected can
+                    # deliver its post_save while this creation is active.
+                    models.signals.post_save.send(sender=user_model, instance=user, created=False)
+                except KeyError as error:
+                    errors.append(error)
+
+            thread = Thread(target=other_thread)
+            thread.start()
+            thread.join()
+            return user
+
+        with mock.patch.object(manager, "create_user", side_effect=create_with_interleaved_signal):
+            user = UserSocialAuth.create_user(username="interleaved-save")
+        self.assertFalse(errors)
+        self.assertEqual(user_model.objects.get(pk=user.pk).username, "interleaved-save")
+
+    def test_nested_post_save_does_not_reject_new_user(self):
+        user_model = get_user_model()
+
+        def save_again(*, sender, instance, created, **kwargs):
+            if created:
+                instance.save()
+
+        models.signals.post_save.connect(save_again, sender=user_model, weak=False)
+        try:
+            user = UserSocialAuth.create_user(username="nested-save")
+            self.assertEqual(user_model.objects.get(pk=user.pk).username, "nested-save")
+        finally:
+            models.signals.post_save.disconnect(save_again, sender=user_model)
+
+    @isolate_apps()
+    def test_create_user_does_not_overwrite_existing_primary_key(self):
+        class SavingManager(models.Manager):
+            def create_user(self, identifier, **extra):
+                # Like Django's UserManager: normalize, build an instance and save() it.
+                user = self.model(**{self.model._meta.pk.name: identifier.lower()}, **extra)
+                user.save(using=self._db)
+                # Saving the created user again is not a conflict.
+                user.save(using=self._db)
+                return user
+
+        class UsernamePrimaryKeyUser(models.Model):
+            USERNAME_FIELD = "username"
+            username = models.CharField(max_length=150, primary_key=True)
+            note = models.CharField(max_length=150, default="")
+
+            objects = SavingManager()
+
+            class Meta:
+                app_label = "tests"
+
+        class EmailPrimaryKeyUser(models.Model):
+            USERNAME_FIELD = "username"
+            username = models.CharField(max_length=150, default="")
+            email = models.EmailField(primary_key=True)
+            note = models.CharField(max_length=150, default="")
+
+            objects = SavingManager()
+
+            class Meta:
+                app_label = "tests"
+
+        class OtherPrimaryKeyUser(models.Model):
+            USERNAME_FIELD = "username"
+            username = models.CharField(max_length=150, default="")
+            key = models.CharField(max_length=150, primary_key=True)
+            note = models.CharField(max_length=150, default="")
+
+            objects = SavingManager()
+
+            class Meta:
+                app_label = "tests"
+
+        for model, expected, code in (
+            (UsernamePrimaryKeyUser, AuthAssociationError, "username_in_use"),
+            (EmailPrimaryKeyUser, AuthAssociationError, "email_in_use"),
+            (OtherPrimaryKeyUser, IntegrityError, None),
+        ):
+            with connection.schema_editor() as editor:
+                editor.create_model(model)
+            try:
+                with self.subTest(model=model), mock.patch.object(UserSocialAuth, "user_model", return_value=model):
+                    created = UserSocialAuth.create_user("existing", note="victim")
+                    self.assertEqual((created.pk, created.note), ("existing", "victim"))
+                    with self.assertRaises(expected) as caught:
+                        UserSocialAuth.create_user("Existing", note="attacker")
+                    self.assertEqual(getattr(caught.exception, "code", None), code)
+                    self.assertEqual(list(model.objects.values_list("pk", "note")), [("existing", "victim")])
+                    self.assertEqual(UserSocialAuth.create_user("other").pk, "other")
+                    for signal in (models.signals.pre_save, models.signals.post_save):
+                        self.assertFalse(signal.has_listeners(model))
+            finally:
+                with connection.schema_editor() as editor:
+                    editor.delete_model(model)
 
 
 class TestNonce(TestCase):
