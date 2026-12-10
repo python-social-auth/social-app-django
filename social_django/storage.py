@@ -18,6 +18,7 @@ from django.db.backends.utils import names_digest
 from django.db.models import BigIntegerField, CharField, F, Field, ImageField, Q, UniqueConstraint
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
+from django.db.models.signals import post_save, pre_save
 from django.db.utils import IntegrityError
 from django.utils import timezone
 from social_core.backends.utils import load_backends
@@ -260,12 +261,76 @@ class DjangoUserMixin(UserMixin):
         using = router.db_for_write(model)
         try:
             with transaction.atomic(using=using):
-                return manager.create_user(*args, **kwargs)
+                return cls._create_new_user(manager, *args, **kwargs)
         except IntegrityError as exc:
             code = cls._user_creation_conflict(exc)
             if code is not None:
                 raise AuthAssociationError(code=code, stage="pipeline") from exc
             raise
+
+    @classmethod
+    def _create_new_user(cls, manager: _DjangoUserManager, *args, **kwargs) -> _DjangoUser:
+        """Create the user, refusing a save that wrote over an existing one.
+
+        Model.save() of a new instance whose primary key is set and has no default
+        tries an UPDATE first and inserts only when no row matched. A manager filling
+        the primary key from a username or an email address that is already taken
+        therefore overwrites that user without any IntegrityError.
+
+        Only instances saved as new are checked; a manager may still save a user
+        it loaded on purpose.
+        """
+        model = manager.model
+        # A post_save receiver may save the same instance again before the
+        # outer post_save is sent. Match each signal to its own pre_save.
+        saving: dict[int, list[bool]] = {}
+        active = ContextVar("social_auth_user_creation_active", default=False)
+        # A manager may return a different user after overwriting an existing
+        # one, so any overwrite during creation must reject the whole operation.
+        overwritten = False
+
+        def before_save(*, instance: Model, **_kwargs) -> None:
+            if not active.get():
+                return
+            saving.setdefault(id(instance), []).append(instance._state.adding)
+
+        def after_save(*, instance: Model, created: bool, **_kwargs) -> None:
+            nonlocal overwritten
+            if not active.get() or not (stack := saving.get(id(instance))):
+                return
+            was_adding = stack.pop()
+            if not stack:
+                del saving[id(instance)]
+            if was_adding and not created:
+                overwritten = True
+
+        pre_save.connect(before_save, sender=model, weak=False)
+        post_save.connect(after_save, sender=model, weak=False)
+        token = active.set(True)
+        try:
+            user = manager.create_user(*args, **kwargs)
+        finally:
+            active.reset(token)
+            pre_save.disconnect(before_save, sender=model)
+            post_save.disconnect(after_save, sender=model)
+        if not overwritten:
+            return user
+        # Raising rolls the update back with the atomic block of the caller.
+        raise cls._new_user_overwrite_error(model)
+
+    @classmethod
+    def _new_user_overwrite_error(cls, model: type[_DjangoUser]) -> IntegrityError | AuthAssociationError:
+        """Classify a primary-key overwrite like a uniqueness conflict."""
+        email_field = getattr(model, "EMAIL_FIELD", "email")
+        for name, code in ((cls.username_field(), "username_in_use"), (email_field, "email_in_use")):
+            try:
+                field = model._meta.get_field(name)
+            except FieldDoesNotExist:
+                continue
+            if isinstance(field, Field) and field.primary_key:
+                return AuthAssociationError(code=code, stage="pipeline")
+        msg = "User creation updated an existing user with the same primary key"
+        return IntegrityError(msg)
 
     @staticmethod
     def _unique_constraint_name(error: IntegrityError) -> tuple[str, str] | None:
