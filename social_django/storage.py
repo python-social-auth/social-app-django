@@ -285,7 +285,9 @@ class DjangoUserMixin(UserMixin):
         # outer post_save is sent. Match each signal to its own pre_save.
         saving: dict[int, list[bool]] = {}
         active = ContextVar("social_auth_user_creation_active", default=False)
-        overwritten: list[Model] = []
+        # A manager may return a different user after overwriting an existing
+        # one, so any overwrite during creation must reject the whole operation.
+        overwritten = False
 
         def before_save(*, instance: Model, **_kwargs) -> None:
             if not active.get():
@@ -293,13 +295,14 @@ class DjangoUserMixin(UserMixin):
             saving.setdefault(id(instance), []).append(instance._state.adding)
 
         def after_save(*, instance: Model, created: bool, **_kwargs) -> None:
+            nonlocal overwritten
             if not active.get() or not (stack := saving.get(id(instance))):
                 return
             was_adding = stack.pop()
             if not stack:
                 del saving[id(instance)]
             if was_adding and not created:
-                overwritten.append(instance)
+                overwritten = True
 
         pre_save.connect(before_save, sender=model, weak=False)
         post_save.connect(after_save, sender=model, weak=False)
@@ -310,7 +313,7 @@ class DjangoUserMixin(UserMixin):
             active.reset(token)
             pre_save.disconnect(before_save, sender=model)
             post_save.disconnect(after_save, sender=model)
-        if not any(instance is user for instance in overwritten):
+        if not overwritten:
             return user
         # Raising rolls the update back with the atomic block of the caller.
         raise cls._new_user_overwrite_error(model)

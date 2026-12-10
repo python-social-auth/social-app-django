@@ -1,7 +1,8 @@
 import runpy
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context
 from datetime import UTC, datetime, timedelta
-from threading import Thread
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest import mock, skipUnless
@@ -877,27 +878,26 @@ class TestPrimaryKeyIdentifierUserCreation(TransactionTestCase):
         user_model = get_user_model()
         manager = user_model._default_manager
         original_create = manager.create_user
-        errors: list[KeyError] = []
 
         def create_with_interleaved_signal(*args, **kwargs):
             user = original_create(*args, **kwargs)
 
-            def other_thread():
-                try:
-                    # A save begun before our receiver was connected can
-                    # deliver its post_save while this creation is active.
-                    models.signals.post_save.send(sender=user_model, instance=user, created=False)
-                except KeyError as error:
-                    errors.append(error)
+            # The receiver also sees a save signal from a distinct context
+            # while the creation call is active in this thread.
+            Context().run(models.signals.pre_save.send, sender=user_model, instance=user)
+            Context().run(models.signals.post_save.send, sender=user_model, instance=user, created=False)
 
-            thread = Thread(target=other_thread)
-            thread.start()
-            thread.join()
+            def other_thread():
+                # A save begun before our receiver was connected can
+                # deliver its post_save while this creation is active.
+                models.signals.post_save.send(sender=user_model, instance=user, created=False)
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                executor.submit(other_thread).result()
             return user
 
         with mock.patch.object(manager, "create_user", side_effect=create_with_interleaved_signal):
             user = UserSocialAuth.create_user(username="interleaved-save")
-        self.assertFalse(errors)
         self.assertEqual(user_model.objects.get(pk=user.pk).username, "interleaved-save")
 
     def test_nested_post_save_does_not_reject_new_user(self):
@@ -923,7 +923,9 @@ class TestPrimaryKeyIdentifierUserCreation(TransactionTestCase):
                 user.save(using=self._db)
                 # Saving the created user again is not a conflict.
                 user.save(using=self._db)
-                return user
+                # The manager may return an equivalent instance from a later
+                # lookup instead of the instance that sent the save signals.
+                return self.get(pk=user.pk)
 
         class UsernamePrimaryKeyUser(models.Model):
             USERNAME_FIELD = "username"
@@ -978,6 +980,39 @@ class TestPrimaryKeyIdentifierUserCreation(TransactionTestCase):
             finally:
                 with connection.schema_editor() as editor:
                     editor.delete_model(model)
+
+    @isolate_apps()
+    def test_create_user_rejects_overwrite_when_manager_returns_another_user(self):
+        class ReturningDifferentManager(models.Manager):
+            def create_user(self, identifier, **extra):
+                user = self.model(username=identifier, **extra)
+                user.save(using=self._db)
+                return self.create(username="unrelated", note="new")
+
+        class UsernamePrimaryKeyUser(models.Model):
+            USERNAME_FIELD = "username"
+            username = models.CharField(max_length=150, primary_key=True)
+            note = models.CharField(max_length=150, default="")
+
+            objects = ReturningDifferentManager()
+
+            class Meta:
+                app_label = "tests"
+
+        with connection.schema_editor() as editor:
+            editor.create_model(UsernamePrimaryKeyUser)
+        try:
+            UsernamePrimaryKeyUser.objects.create(username="existing", note="victim")
+            with (
+                mock.patch.object(UserSocialAuth, "user_model", return_value=UsernamePrimaryKeyUser),
+                self.assertRaises(AuthAssociationError) as caught,
+            ):
+                UserSocialAuth.create_user("existing", note="attacker")
+            self.assertEqual(caught.exception.code, "username_in_use")
+            self.assertEqual(list(UsernamePrimaryKeyUser.objects.values_list("pk", "note")), [("existing", "victim")])
+        finally:
+            with connection.schema_editor() as editor:
+                editor.delete_model(UsernamePrimaryKeyUser)
 
 
 class TestNonce(TestCase):
