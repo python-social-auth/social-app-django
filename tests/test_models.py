@@ -381,6 +381,38 @@ class TestUserSocialAuth(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.first_name, "")
 
+    def test_snapshot_preserves_shared_containers_without_sharing_with_original(self):
+        leaf = ["value"]
+        value = leaf
+        for _ in range(17):
+            value = [value, value]
+
+        snapshot = storage._snapshot_user_value(value)
+        root, snapshot_root = value, snapshot
+        self.assertIsNot(snapshot, storage._UNSNAPSHOTTABLE)
+        self.assertIsNot(snapshot, value)
+        for _ in range(17):
+            self.assertIs(snapshot[0], snapshot[1])
+            self.assertIsNot(snapshot[0], value[0])
+            snapshot, value = snapshot[0], value[0]
+        self.assertEqual(snapshot, ["value"])
+        leaf.append("changed")
+        self.assertFalse(storage._snapshotted_values_equal(snapshot_root, root))
+
+    def test_snapshot_compares_dict_values_independent_of_key_order(self):
+        original = {"first": [1], "second": [2]}
+        snapshot = storage._snapshot_user_value(original)
+        reordered = {"second": [2], "first": [1]}
+        self.assertTrue(storage._snapshotted_values_equal(snapshot, reordered))
+
+    def test_shared_container_with_unsafe_member_is_rejected(self):
+        class SelfCopying:
+            def __deepcopy__(self, _memo):
+                return self
+
+        shared = [SelfCopying()]
+        self.assertIs(storage._snapshot_user_value([shared, shared]), storage._UNSNAPSHOTTABLE)
+
     @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"first_name": "display_name"})
     def test_mapped_property_rejects_excessively_nested_field(self):
         def display_name(user):
@@ -1262,7 +1294,7 @@ class TestPrimaryKeyUserDetails(TransactionTestCase):
 
     @isolate_apps()
     @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"name": "display_name"})
-    def test_mapped_property_accepts_immutable_container_field_values(self):
+    def test_mapped_property_accepts_snapshottable_container_field_values(self):
         class JSONProfile(models.Model):
             name = models.CharField(max_length=50)
             metadata = models.JSONField(default=tuple)
