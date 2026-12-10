@@ -69,6 +69,13 @@ class DjangoStrategy(BaseStrategy[HttpResponse]):
     EXPIRE_PARTIAL_PIPELINES_ON_LOAD = True
     _session: SessionBase
 
+    def get_pipeline(self, backend=None) -> list[str]:
+        pipeline = super().get_pipeline(backend)
+        return [
+            "social_django.pipeline.user_details" if step == "social_core.pipeline.user.user_details" else step
+            for step in pipeline
+        ]
+
     def __init__(self, storage, request: HttpRequest | None = None, tpl=None):
         self.request = request
         if request:

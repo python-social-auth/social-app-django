@@ -15,8 +15,8 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.test.utils import isolate_apps
 from django.utils import timezone
 from social_core.backends.cognito import CognitoOAuth2
-from social_core.exceptions import AuthAssociationError, AuthCredentialError
-from social_core.pipeline.user import get_username
+from social_core.exceptions import AuthAssociationError, AuthConfigurationError, AuthCredentialError
+from social_core.pipeline.user import get_username, user_details
 
 from social_django import storage
 from social_django.managers import UserSocialAuthManager
@@ -29,6 +29,7 @@ from social_django.models import (
     Partial,
     UserSocialAuth,
 )
+from social_django.pipeline import user_details as django_user_details
 from social_django.storage import SQLITE_PRIMARY_KEY_ERROR_CODE, SQLITE_UNIQUE_ERROR_CODE
 from social_django.strategy import DjangoStrategy
 
@@ -246,6 +247,50 @@ class TestUserSocialAuth(TestCase):
 
         CustomStorage.changed_fields(self.user, {"first_name"})
         self.assertEqual(called, [self.user])
+
+    @isolate_apps()
+    def test_changed_fields_rejects_primary_key(self):
+        class NaturalKeyUser(models.Model):
+            username = models.CharField(max_length=150, primary_key=True)
+
+            class Meta:
+                app_label = "tests"
+
+        class ChildUser(NaturalKeyUser):
+            class Meta:
+                app_label = "tests"
+
+        class CompositeKeyUser(models.Model):
+            pk = models.CompositePrimaryKey("tenant", "name")
+            tenant = models.ForeignKey(NaturalKeyUser, on_delete=models.CASCADE)
+            name = models.CharField(max_length=150)
+
+            class Meta:
+                app_label = "tests"
+
+        class CustomStorage(storage.DjangoUserMixin):
+            changed = mock.Mock()
+
+        for model, names in (
+            (self.user_model, ("pk", "id")),
+            (NaturalKeyUser, ("pk", "username")),
+            (ChildUser, ("pk", "username", "naturalkeyuser_ptr", "naturalkeyuser_ptr_id")),
+            (CompositeKeyUser, ("pk", "tenant", "tenant_id", "name")),
+        ):
+            for name in names:
+                for user_storage in (UserSocialAuth, CustomStorage):
+                    user = model()
+                    with (
+                        self.subTest(model=model, name=name, storage=user_storage),
+                        mock.patch.object(user, "save") as save,
+                    ):
+                        with self.assertRaises(AuthConfigurationError) as caught:
+                            user_storage.changed_fields(user, {name, "other"})
+                        self.assertEqual(caught.exception.code, "invalid_setting")
+                        self.assertEqual(caught.exception.parameter, "PROTECTED_USER_FIELDS")
+                        self.assertEqual(caught.exception.stage, "pipeline")
+                        save.assert_not_called()
+                        CustomStorage.changed.assert_not_called()
 
     @isolate_apps()
     def test_changed_fields_saves_image_dimensions(self):
@@ -747,6 +792,83 @@ class TestCustomAssociationStorage(TransactionTestCase):
         finally:
             with connection.schema_editor() as editor:
                 editor.delete_model(CustomAssociation)
+
+
+class TestPrimaryKeyUserDetails(TransactionTestCase):
+    def test_django_detail_step_accepts_absent_user(self):
+        # A first-time sign-in reaches this step without a selected local user.
+        strategy = DjangoStrategy(DjangoStorage)
+        self.assertIsNone(django_user_details(strategy, {"first_name": "New"}, None, None))
+
+    @isolate_apps()
+    @override_settings(SOCIAL_AUTH_NO_DEFAULT_PROTECTED_USER_FIELDS=True)
+    def test_user_details_does_not_save_under_another_primary_key(self):
+        class NaturalKeyUser(models.Model):
+            username = models.CharField(max_length=150, primary_key=True)
+            first_name = models.CharField(max_length=150)
+
+            class Meta:
+                app_label = "tests"
+
+        with connection.schema_editor() as editor:
+            editor.create_model(NaturalKeyUser)
+        try:
+            users = NaturalKeyUser._default_manager
+            users.create(username="victim", first_name="Victim")
+            users.create(username="attacker", first_name="Attacker")
+            strategy = DjangoStrategy(DjangoStorage)
+            # An existing key would overwrite that user, an unused one would add a copy.
+            for username in ("victim", "unused"):
+                with self.subTest(username=username):
+                    with self.assertRaises(AuthConfigurationError):
+                        user_details(strategy, {"username": username}, None, users.get(pk="attacker"))
+                    self.assertEqual(
+                        list(users.order_by("pk").values_list("pk", "first_name")),
+                        [("attacker", "Attacker"), ("victim", "Victim")],
+                    )
+            user_details(strategy, {"first_name": "Updated"}, None, users.get(pk="attacker"))
+            self.assertEqual(users.get(pk="attacker").first_name, "Updated")
+        finally:
+            with connection.schema_editor() as editor:
+                editor.delete_model(NaturalKeyUser)
+
+    @isolate_apps()
+    @override_settings(SOCIAL_AUTH_USER_FIELD_MAPPING={"username": "display_name"})
+    def test_mapped_property_cannot_change_natural_primary_key(self):
+        class NaturalKeyUser(models.Model):
+            username = models.CharField(max_length=150, primary_key=True)
+            first_name = models.CharField(max_length=150)
+
+            class Meta:
+                app_label = "tests"
+
+            @property
+            def display_name(self):
+                return self.username
+
+            @display_name.setter
+            def display_name(self, value):
+                self.username = value
+
+        with connection.schema_editor() as editor:
+            editor.create_model(NaturalKeyUser)
+        try:
+            users = NaturalKeyUser._default_manager
+            users.create(username="victim", first_name="Victim")
+            users.create(username="attacker", first_name="Attacker")
+            strategy = DjangoStrategy(DjangoStorage)
+            self.assertIn("social_django.pipeline.user_details", strategy.get_pipeline())
+            for name in ("victim", "unused"):
+                with self.subTest(name=name):
+                    with self.assertRaises(AuthConfigurationError):
+                        django_user_details(strategy, {"username": name}, None, users.get(pk="attacker"))
+                    self.assertEqual(
+                        list(users.order_by("pk").values_list("pk", "first_name")),
+                        [("attacker", "Attacker"), ("victim", "Victim")],
+                    )
+        finally:
+            with connection.schema_editor() as editor:
+                editor.delete_model(NaturalKeyUser)
 
 
 class TestNonce(TestCase):

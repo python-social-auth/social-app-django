@@ -5,14 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## [Unreleased]
 
 ### Security
 
+- Refuse to update a primary key of the user model from provider data. With a
+  natural primary key, such as `username`, that is not listed in
+  `SOCIAL_AUTH_PROTECTED_USER_FIELDS`, a provider account whose profile name
+  matched another user's key was saved over that user and logged in as them;
+  an unused key created a copy. This could happen on first sign-up when the
+  local name was suffixed. Such logins now fail with
+  `AuthConfigurationError` until the field is protected. The Django pipeline
+  also rejects mapped properties whose setters change the user's primary key.
 - Discard IdP launch targets that lead to either launch bridge before saving a
   post-login redirect. This prevents a cross-site IdP launch from acquiring a
   same-origin app launch after an intervening form sign-in.
-
 - Compare provider names exactly in the identifier-key migrations 0020 and 0021.
   On databases with case-insensitive comparisons, such as the MySQL and MariaDB
   defaults, a custom provider whose name differs from a built-in one only in
