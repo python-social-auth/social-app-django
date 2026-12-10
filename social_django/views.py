@@ -395,6 +395,10 @@ def _do_login(backend, user, social_user):
             timedelta(seconds=session_expiry) if session_expiry else session_expiry
         )
     except OverflowError:
-        # The timestamp we used wasn't in the range of values supported by
-        # Django for session length; use the platform default. We tried.
-        backend.strategy.request.session.set_expiry(DEFAULT_SESSION_TIMEOUT)
+        if session_expiry is not None and session_expiry < 0:
+            # An unrepresentable past date is still expired. The platform
+            # default would give this session a fresh lifetime instead.
+            backend.strategy.request.session.set_expiry(timedelta(seconds=-1))
+        else:
+            # Django cannot represent a future expiry this large.
+            backend.strategy.request.session.set_expiry(DEFAULT_SESSION_TIMEOUT)

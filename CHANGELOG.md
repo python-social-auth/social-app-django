@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- Keep sessions expired when a provider expiry is too far in the past for
+  Django to represent, instead of giving them the default session lifetime.
+
 ## [8.2.0](https://github.com/python-social-auth/social-app-django/releases/tag/8.2.0) - 2026-11-27
 
 ### Added

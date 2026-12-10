@@ -133,6 +133,51 @@ def send_validation(strategy, backend, code, partial_token):
     SOCIAL_AUTH_LOGIN_ERROR_URL="/error/",
 )
 class TestEmailConfirmation(TestCase):
+    @override_settings(
+        SOCIAL_AUTH_GET_ALL_EXTRA_DATA=True,
+        SOCIAL_AUTH_SESSION_EXPIRATION=True,
+        SOCIAL_AUTH_MAX_SESSION_LENGTH=3600,
+        SOCIAL_AUTH_PIPELINE=(
+            "social_core.pipeline.social_auth.social_details",
+            "social_core.pipeline.social_auth.social_uid",
+            "social_core.pipeline.social_auth.social_user",
+            "social_core.pipeline.user.get_username",
+            "social_core.pipeline.mail.mail_validation",
+            "social_core.pipeline.user.create_user",
+            "social_core.pipeline.social_auth.associate_user",
+            "social_core.pipeline.social_auth.load_extra_data",
+        ),
+    )
+    def test_confirmed_email_with_far_past_expiry_stays_expired(self):
+        client, csrf_token = self.csrf_client()
+        url = reverse("social:complete", kwargs={"backend": "email"})
+        email = "expired@example.com"
+        with mock.patch("tests.test_views.send_validation") as send_email:
+            response = client.post(
+                url,
+                {
+                    "email": email,
+                    "auth_time": "x",
+                    "expires_in": "-70000000000",
+                    "csrfmiddlewaretoken": csrf_token,
+                },
+            )
+            self.assertRedirects(response, "/email-sent/", fetch_redirect_response=False)
+            code = send_email.call_args.args[2]
+            partial_token = send_email.call_args.args[3]
+            response = client.get(url, {"verification_code": code.code, "partial_token": partial_token})
+            context = response.context
+            response = client.post(
+                context["action_url"],
+                {
+                    "csrfmiddlewaretoken": csrf_token,
+                    context["confirmation_parameter"]: context["confirmation_value"],
+                    context["confirmation_nonce_parameter"]: context["confirmation_nonce"],
+                },
+            )
+        self.assertRedirects(response, "/done/", fetch_redirect_response=False)
+        self.assertNotIn("_auth_user_id", client.session)
+
     def test_uuid_user_keeps_own_session_partial(self):
         user_id = uuid4()
         request = mock.Mock()
@@ -732,6 +777,20 @@ class TestSessionExpiration(TestCase):
         self.assertIn("_auth_user_id", client.session)
         self.assertAlmostEqual(client.session.get_expiry_age(), 3600, delta=1)
         self.assertAlmostEqual(response.cookies[settings.SESSION_COOKIE_NAME]["max-age"], 3600, delta=1)
+
+    def test_past_expiry_does_not_create_fresh_session(self):
+        for field, expiry in (("expires_in", -5), ("expires", -5)):
+            with self.subTest(field=field, expiry=expiry):
+                client, response = self.complete_login(field, expiry)
+                self.assertRedirects(response, "/accounts/profile/", fetch_redirect_response=False)
+                self.assertNotIn("_auth_user_id", client.session)
+
+        # Core validates provider-relative dates before they reach Django. A
+        # custom storage can still return a timedelta outside datetime's range.
+        with mock.patch.object(UserSocialAuth, "expiration_datetime", return_value=timedelta(seconds=-70000000000)):
+            client, response = self.complete_login("expires_in", 3600)
+        self.assertRedirects(response, "/accounts/profile/", fetch_redirect_response=False)
+        self.assertNotIn("_auth_user_id", client.session)
 
     def test_later_session_writes_do_not_extend_expiry(self):
         client, response = self.complete_login("expires_in", 7200)
