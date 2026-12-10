@@ -544,7 +544,7 @@ class TestEmailConfirmation(TestCase):
 
 @override_settings(
     SOCIAL_AUTH_FACEBOOK_KEY="1",
-    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-argument]
     SOCIAL_AUTH_PIPELINE=(
         "social_core.pipeline.social_auth.social_details",
         "social_core.pipeline.social_auth.social_uid",
@@ -672,7 +672,7 @@ class TestSessionPartialInput(TestCase):
     DEBUG=False,
     SESSION_ENGINE="django.contrib.sessions.backends.signed_cookies",
     SOCIAL_AUTH_FACEBOOK_KEY="1",
-    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-argument]
     SOCIAL_AUTH_LOGIN_ERROR_URL="/login-error/",
 )
 class TestOAuth2NonceClaim(TestCase):
@@ -704,7 +704,7 @@ class TestOAuth2NonceClaim(TestCase):
 @override_settings(
     DEBUG=False,
     SOCIAL_AUTH_FACEBOOK_KEY="1",
-    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-argument]
 )
 class TestFlowBegunBeforeLogin(TestCase):
     def complete(self, client: Client, state: str, uid: str) -> HttpResponse:
@@ -783,7 +783,7 @@ class TestFlowBegunBeforeLogin(TestCase):
             "django.contrib.auth.backends.ModelBackend",
         ),
         SOCIAL_AUTH_GITHUB_APP_KEY="client",
-        SOCIAL_AUTH_GITHUB_APP_SECRET="secret",  # ruff: ignore[hardcoded-password-func-arg]
+        SOCIAL_AUTH_GITHUB_APP_SECRET="secret",  # ruff: ignore[hardcoded-password-argument]
     )
     def test_github_app_restart_from_complete_records_anonymous_request(self):
         user = get_user_model()._default_manager.create_user(username="victim")
@@ -807,7 +807,7 @@ class TestFlowBegunBeforeLogin(TestCase):
         self.assertFalse(UserSocialAuth.objects.exists())
 
 
-@override_settings(SOCIAL_AUTH_FACEBOOK_KEY="1", SOCIAL_AUTH_FACEBOOK_SECRET="2")  # ruff: ignore[hardcoded-password-func-arg]
+@override_settings(SOCIAL_AUTH_FACEBOOK_KEY="1", SOCIAL_AUTH_FACEBOOK_SECRET="2")  # ruff: ignore[hardcoded-password-argument]
 class TestViews(TestCase):
     def test_begin_view(self):
         response = self.client.post(reverse("social:begin", kwargs={"backend": "facebook"}))
@@ -889,10 +889,10 @@ class TestViews(TestCase):
         user_model = get_user_model()
         user = user_model._default_manager.create_user(
             username="test",
-            password="pwd",  # ruff: ignore[hardcoded-password-func-arg]
+            password="pwd",  # ruff: ignore[hardcoded-password-argument]
         )
         UserSocialAuth.objects.create(user=user, provider="facebook", uid="some-mock-facebook-uid")
-        self.client.login(username="test", password="pwd")  # ruff: ignore[hardcoded-password-func-arg]
+        self.client.login(username="test", password="pwd")  # ruff: ignore[hardcoded-password-argument]
 
         url = reverse("social:disconnect", kwargs={"backend": "facebook"})
         response = self.client.post(url)
@@ -978,7 +978,7 @@ class TestViews(TestCase):
 @override_settings(
     DEBUG=False,
     SOCIAL_AUTH_FACEBOOK_KEY="1",
-    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-argument]
     SOCIAL_AUTH_FACEBOOK_EXTRA_DATA=["expires", "expires_on"],
     SOCIAL_AUTH_SESSION_EXPIRATION=True,
     SOCIAL_AUTH_MAX_SESSION_LENGTH=3600,
@@ -1140,10 +1140,10 @@ class TestGetSessionTimeout(TestCase):
         "django.contrib.auth.backends.ModelBackend",
     ),
     SOCIAL_AUTH_MOCK_OIDC_KEY="1",
-    SOCIAL_AUTH_MOCK_OIDC_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
-    SOCIAL_AUTH_MOCK_OIDC_ID_TOKEN_ISSUER="https://idp.example.com",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_MOCK_OIDC_SECRET="2",  # ruff: ignore[hardcoded-password-argument]
+    SOCIAL_AUTH_MOCK_OIDC_ID_TOKEN_ISSUER="https://idp.example.com",  # ruff: ignore[hardcoded-password-argument]
     SOCIAL_AUTH_FACEBOOK_KEY="1",
-    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_FACEBOOK_SECRET="2",  # ruff: ignore[hardcoded-password-argument]
     SOCIAL_AUTH_ENABLE_LAUNCH_BRIDGES=[LaunchBridge.APP, LaunchBridge.IDP],
 )
 class TestLaunchViews(TestCase):
@@ -1511,8 +1511,8 @@ class TestLaunchViews(TestCase):
 
     def test_idp_launch_authenticated_user_redirects(self):
         user_model = get_user_model()
-        user_model._default_manager.create_user(username="launch_tester", password="pwd")  # ruff: ignore[hardcoded-password-func-arg]
-        self.client.login(username="launch_tester", password="pwd")  # ruff: ignore[hardcoded-password-func-arg]
+        user_model._default_manager.create_user(username="launch_tester", password="pwd")  # ruff: ignore[hardcoded-password-argument]
+        self.client.login(username="launch_tester", password="pwd")  # ruff: ignore[hardcoded-password-argument]
 
         url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
 
@@ -1795,8 +1795,8 @@ class TestLaunchViews(TestCase):
     @override_settings(LOGIN_REDIRECT_URL="nonexistent-route")
     def test_app_launch_authenticated_user_launches(self):
         user_model = get_user_model()
-        user = user_model._default_manager.create_user(username="app_tester", password="pwd")  # ruff: ignore[hardcoded-password-func-arg]
-        self.client.login(username="app_tester", password="pwd")  # ruff: ignore[hardcoded-password-func-arg]
+        user = user_model._default_manager.create_user(username="app_tester", password="pwd")  # ruff: ignore[hardcoded-password-argument]
+        self.client.login(username="app_tester", password="pwd")  # ruff: ignore[hardcoded-password-argument]
 
         url = reverse("social:app_launch", kwargs={"backend": "mock-oidc"})
         for target in ("/my-dashboard", None):
@@ -1867,7 +1867,7 @@ class TestLaunchViews(TestCase):
     DEBUG=False,
     AUTHENTICATION_BACKENDS=("social_core.backends.discourse.DiscourseAuth",),
     SOCIAL_AUTH_DISCOURSE_SERVER_URL="https://forum.example.com",
-    SOCIAL_AUTH_DISCOURSE_SECRET="discourse-test-secret",  # ruff: ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_DISCOURSE_SECRET="discourse-test-secret",  # ruff: ignore[hardcoded-password-argument]
     LOGIN_REDIRECT_URL="/done/",
 )
 class TestDiscourseCallback(TestCase):

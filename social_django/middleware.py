@@ -216,7 +216,7 @@ class SocialAuthExceptionMiddleware:
         add_never_cache_headers(response)
         return response
 
-    def dispatch_error(  # ruff: ignore[too-many-arguments]
+    def dispatch_error(  # ruff: ignore[too-many-parameters]
         self,
         request: HttpRequest,
         transports: list[ErrorTransport],

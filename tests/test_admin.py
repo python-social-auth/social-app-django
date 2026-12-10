@@ -13,14 +13,14 @@ class SocialAdminTest(TestCase):
             username="admin",
             email="admin@test.com",
             first_name="Admin",
-            password="super-duper-test",  # ruff: ignore[hardcoded-password-func-arg]
+            password="super-duper-test",  # ruff: ignore[hardcoded-password-argument]
         )
 
     def test_admin_app_name(self):
         """The App name in the admin index page"""
         self.client.login(
             username="admin",
-            password="super-duper-test",  # ruff: ignore[hardcoded-password-func-arg]
+            password="super-duper-test",  # ruff: ignore[hardcoded-password-argument]
         )
         response = self.client.get(reverse("admin:index"))
         self.assertContains(response, "Python Social Auth")
@@ -29,7 +29,7 @@ class SocialAdminTest(TestCase):
         """The App name in the admin index page"""
         self.client.login(
             username="admin",
-            password="super-duper-test",  # ruff: ignore[hardcoded-password-func-arg]
+            password="super-duper-test",  # ruff: ignore[hardcoded-password-argument]
         )
         meta = UserSocialAuth._meta
         url_name = f"admin:{meta.app_label}_{meta.model_name}_changelist"
