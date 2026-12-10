@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-### Security
+### Breaking
 
 - Require CSRF-protected POST requests for parameters submitted to
   `social:complete` for a pipeline step halted in the session, preventing

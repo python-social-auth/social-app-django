@@ -577,7 +577,6 @@ class TestSessionPartialInput(TestCase):
         ):
             with self.subTest(probe=probe):
                 client = self.halted_client()
-                token = client.session["partial_pipeline_token"]
                 response = client.get(self.url, {"email": "attacker@example.com", **probe})
                 self.assertRedirects(response, self.url, fetch_redirect_response=False)
                 self.assertRedirects(client.get(response.url), "/email-form/", fetch_redirect_response=False)
@@ -619,12 +618,43 @@ class TestSessionPartialInput(TestCase):
         self.assertRedirects(self.provider_login(client), "/email-form/", fetch_redirect_response=False)
         self.assertNotEqual(client.session["partial_pipeline_token"], token)
 
-    def test_other_users_flow_is_discarded_before_input_check(self):
+    def test_unrelated_partial_cannot_receive_local_step_input(self):
+        for change in ("deleted", "other_backend", "other_pipeline", "other_identity"):
+            with self.subTest(change=change):
+                client = self.halted_client()
+                token = client.session["partial_pipeline_token"]
+                partial = Partial.objects.get(token=token)
+                data = {"email": "attacker@example.com"}
+                if change == "deleted":
+                    partial.delete()
+                elif change == "other_backend":
+                    partial.backend = "github"
+                    partial.save(update_fields=["backend"])
+                elif change == "other_pipeline":
+                    partial.data["pipeline_type"] = "association"
+                    partial.save(update_fields=["data"])
+                else:
+                    data["id"] = "other-provider-user"
+
+                response = client.get(self.url, data)
+                self.assertNotEqual(response.status_code, 200)
+                self.assertFalse(get_user_model().objects.exists())
+                self.assertFalse(UserSocialAuth.objects.exists())
+
+    def test_other_users_flow_survives_rejected_local_input(self):
         client = self.halted_client()
         # login() keeps the data of the anonymous session.
         client.force_login(get_user_model()._default_manager.create_user(username="existing"))
         self.assertIn("partial_pipeline_token", client.session)
+        response = client.post(self.url, {"email": "attacker@example.com"})
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("partial_pipeline_token", client.session)
+        self.assertTrue(Partial.objects.exists())
         response = client.get(self.url, {"email": "attacker@example.com"})
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        self.assertIn("partial_pipeline_token", client.session)
+        self.assertTrue(Partial.objects.exists())
+        response = client.get(response.url)
         self.assertRedirects(response, "/error/", fetch_redirect_response=False)
         self.assertNotIn("partial_pipeline_token", client.session)
         self.assertFalse(Partial.objects.exists())

@@ -326,6 +326,7 @@ def _submits_session_partial_input(request):
 
 
 def _complete(request, backend, *args, **kwargs):
+    _discard_session_partial_of_other_user(request)
     kwargs.update(
         user=request.user,
         redirect_name=REDIRECT_FIELD_NAME,
@@ -347,7 +348,6 @@ _complete_local_form = require_POST(csrf_protect(_complete))
 @psa(f"{NAMESPACE}:complete")
 def complete(request, backend, *args, **kwargs):
     """Authentication complete view"""
-    _discard_session_partial_of_other_user(request)
     if isinstance(request.backend, LegacyAuth) and request.backend.id_key() in request.backend.data:
         return _complete_local_form(request, backend, *args, **kwargs)
     if _submits_session_partial_input(request):
@@ -355,7 +355,7 @@ def complete(request, backend, *args, **kwargs):
             # Drop request parameters and redisplay the paused step. A stale
             # callback or bookmarked step URL should not strand the user on
             # a method error, and its parameters must not reach the pipeline.
-            return HttpResponseRedirect(request.path)
+            return HttpResponseRedirect(reverse(f"{NAMESPACE}:complete", args=[backend]))
         return _complete_local_form(request, backend, *args, **kwargs)
     return _complete(request, backend, *args, **kwargs)
 
