@@ -1354,6 +1354,34 @@ class TestLaunchViews(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, "/accounts/profile/")
 
+    def test_idp_launch_rechecks_authenticated_user_on_form_post(self):
+        user = get_user_model()._default_manager.create_user(username="strict_cookie")
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        app = reverse("social:app_launch", kwargs={"backend": "mock-oidc"})
+        for target, expected in (("/portal", "/portal"), (app, "/accounts/profile/")):
+            with self.subTest(target=target):
+                self.client.logout()
+                response = self.client.get(
+                    url,
+                    {"iss": "https://idp.example.com", "target_link_uri": target},
+                    headers={"sec-fetch-site": "cross-site"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.context["params"]["idp_launch"], "1")
+                self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+                with mock.patch("social_django.views.do_auth", return_value=HttpResponse()) as do_auth:
+                    response = self.client.post(response.context["action_url"], response.context["params"])
+                do_auth.assert_not_called()
+                self.assertEqual(response["Location"], expected)
+
+    def test_idp_launch_marker_does_not_change_anonymous_begin(self):
+        url = reverse("social:idp_launch", kwargs={"backend": "mock-oidc"})
+        response = self.client.get(url, {"iss": "https://idp.example.com"})
+        with mock.patch("social_django.views.do_auth", return_value=HttpResponse()) as do_auth:
+            response = self.client.post(response.context["action_url"], response.context["params"])
+        self.assertEqual(response.status_code, 200)
+        do_auth.assert_called_once()
+
     def test_app_launch_success(self):
         url = reverse("social:app_launch", kwargs={"backend": "mock-oidc"})
         response = self.client.get(

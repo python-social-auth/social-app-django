@@ -26,7 +26,7 @@ from social_core.utils import (
     social_logger,
 )
 
-from .constants import LaunchBridge, RedirectParamName
+from .constants import IDP_LAUNCH_FIELD, LaunchBridge, RedirectParamName
 from .utils import (
     apply_framing_protection,
     check_fetch_metadata,
@@ -49,11 +49,30 @@ NAMESPACE = getattr(settings, setting_name("URL_NAMESPACE"), None) or "social"
 DEFAULT_SESSION_TIMEOUT = None
 
 
+def _redirect_authenticated_idp_launch(request, backend, target):
+    if target and _leads_to_launch_bridge(request, backend, target):
+        target = None
+    return HttpResponseRedirect(target or resolve_url(settings.LOGIN_REDIRECT_URL))
+
+
 @never_cache
 @login_not_required
 @require_POST
 @psa(f"{NAMESPACE}:complete")
 def auth(request, backend):
+    if (
+        IDP_LAUNCH_FIELD in request.POST
+        and is_launch_bridge_enabled(LaunchBridge.IDP)
+        and request.user.is_authenticated
+    ):
+        target = resolve_redirect_uri(
+            request,
+            request.POST.get(REDIRECT_FIELD_NAME),
+            RedirectParamName.NEXT,
+            "idp_launch",
+            backend=request.backend,
+        )
+        return _redirect_authenticated_idp_launch(request, backend, target)
     return do_auth(request.backend, redirect_name=REDIRECT_FIELD_NAME, user=request.user)
 
 
@@ -121,20 +140,13 @@ def idp_launch(request, backend):
     # Layer 4: Authenticated session bypass — Skip authentication roundtrip if session is already authenticated
     user = getattr(request, "user", None)
     if user and user.is_authenticated:
-        # Request targets are literal URLs; only the configured fallback may be a URL name.
-        redirect_to = safe_target_link_uri or resolve_url(settings.LOGIN_REDIRECT_URL)
-        social_logger.info(
-            "idp_launch: User `%s` already authenticated, redirecting to `%s`",
-            user,
-            redirect_to,
-        )
-        return HttpResponseRedirect(redirect_to)
+        return _redirect_authenticated_idp_launch(request, backend, safe_target_link_uri)
 
     # Layers 5 & 6: Fetch Metadata validation & Manual confirmation fallback — Inspect Sec-Fetch-* headers
     auto_submit, _ = check_fetch_metadata(request, "idp_launch")
 
     # Whitelist parameters passed to social:begin
-    params = {"iss": validated_iss}
+    params = {"iss": validated_iss, IDP_LAUNCH_FIELD: "1"}
     if safe_target_link_uri:
         params[REDIRECT_FIELD_NAME] = safe_target_link_uri
 

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Security
 
+- Recheck authentication when the marked IdP launch form reaches `social:begin`.
+  Under `SameSite=Strict`, this POST can carry a session cookie absent from the
+  cross-site GET. Custom launch templates must render every `fields` entry.
+  Redirects for signed-in users cannot lead to another launch bridge.
 - Refuse to update a primary key of the user model from provider data. With a
   natural primary key, such as `username`, that is not listed in
   `SOCIAL_AUTH_PROTECTED_USER_FIELDS`, a provider account whose profile name
