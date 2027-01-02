@@ -2,7 +2,7 @@
 # See https://pre-commit.com/hooks.html for more hooks
 repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v6.0.0
+  rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
   hooks:
   - id: trailing-whitespace
   - id: end-of-file-fixer
@@ -17,7 +17,7 @@ repos:
   - id: pretty-format-json
     args: [--no-sort-keys, --autofix, --no-ensure-ascii]
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.17.8
+  rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # frozen: v0.17.8
   hooks:
   - id: ruff-check
     args: [--fix, --exit-non-zero-on-fix]
@@ -27,34 +27,34 @@ repos:
   - id: check-hooks-apply
   - id: check-useless-excludes
 - repo: https://github.com/macisamuele/language-formatters-pre-commit-hooks
-  rev: v2.17.0
+  rev: 1148088ed042353f712bbad97d844d3ccf5b73d9  # frozen: v2.17.0
   hooks:
   - id: pretty-format-yaml
     args: [--autofix, --indent, '2']
 - repo: https://github.com/pappasam/toml-sort
-  rev: v0.26.0
+  rev: bb0722c5b9b3f8ca3a7398bb3dcb9b7c26163c16  # frozen: v0.26.0
   hooks:
   - id: toml-sort-fix
 - repo: https://github.com/abravalheri/validate-pyproject
-  rev: v0.27
+  rev: 82d21874c3242e4dc27bb47641c996902ef64eef  # frozen: v0.27
   hooks:
   - id: validate-pyproject
 - repo: https://github.com/rvben/rumdl-pre-commit
-  rev: v0.5.0
+  rev: 4ab15cdfac96532abda83792e6ec5226a485ed9f  # frozen: v0.5.0
   hooks:
   - id: rumdl
   - id: rumdl-fmt
 - repo: https://github.com/codespell-project/codespell
-  rev: v2.4.3
+  rev: 57b21406f092110c18776e39b0bda50d37c945c8  # frozen: v2.4.3
   hooks:
   - id: codespell
     additional_dependencies:
     - tomli
 - repo: https://github.com/kjanat/actionlint
-  rev: v1.17.1
+  rev: 1a9278318c43b72cdf644214128fb0786d210147  # frozen: v1.17
   hooks:
   - id: actionlint
 - repo: https://github.com/zizmorcore/zizmor-pre-commit
-  rev: v1.34.0
+  rev: a8821fe59d8acea05adef9c37bbe982230518200  # frozen: v1.34.0
   hooks:
   - id: zizmor
