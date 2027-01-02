@@ -51,7 +51,7 @@ repos:
     additional_dependencies:
     - tomli
 - repo: https://github.com/kjanat/actionlint
-  rev: 1a9278318c43b72cdf644214128fb0786d210147  # frozen: v1.17
+  rev: 220b76cfa568e00ed8b3c476898f849a722b88e2  # frozen: v1.17.1
   hooks:
   - id: actionlint
 - repo: https://github.com/zizmorcore/zizmor-pre-commit
